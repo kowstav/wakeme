@@ -17,6 +17,9 @@ struct SignInView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: WMSpacing.md) {
                 Text("Sign in").font(.largeTitle.bold()).foregroundStyle(WMColor.textPrimary).accessibilityAddTraits(.isHeader)
+                if AppRouter.shared.invite != nil {
+                    Text("Sign in to see who invited you. Nothing is accepted until you say so.").foregroundStyle(WMColor.textSecondary)
+                }
                 if AppConfig.supabaseConfigured {
                     // Doc 02 §9: Apple, then email; never a phone number.
                     SignInWithAppleButton(.continue) { request in
@@ -36,7 +39,7 @@ struct SignInView: View {
                     WMCard {
                         Text("Email me a code").font(WMFont.cardTitle).foregroundStyle(WMColor.textPrimary)
                         TextField("Email", text: $email)
-                            .textContentType(.emailAddress).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .field(.email)
                             .padding(WMSpacing.sm).background(WMColor.surfaceSunken, in: RoundedRectangle(cornerRadius: WMRadius.sm))
                         if !sent {
                             SecondaryButton(title: working ? "Sending…" : "Send code") {
@@ -46,7 +49,7 @@ struct SignInView: View {
                             .disabled(!email.contains("@") || working)
                         } else {
                             TextField("Code from the email", text: $code)
-                                .textContentType(.oneTimeCode).keyboardType(.numberPad)
+                                .field(.oneTimeCode)
                                 .padding(WMSpacing.sm).background(WMColor.surfaceSunken, in: RoundedRectangle(cornerRadius: WMRadius.sm))
                             PrimaryButton(title: "Sign in") { Task { await app.verifyCode(email, code) } }
                                 .disabled(code.count < 6)
@@ -78,6 +81,7 @@ struct ProfileView: View {
             VStack(alignment: .leading, spacing: WMSpacing.md) {
                 Text("About you").font(.largeTitle.bold()).foregroundStyle(WMColor.textPrimary).accessibilityAddTraits(.isHeader)
                 TextField("Display name", text: $name)
+                    .plainOnMac()
                     .textContentType(.nickname)
                     .padding(WMSpacing.sm).background(WMColor.surfaceSunken, in: RoundedRectangle(cornerRadius: WMRadius.sm))
                     .onChange(of: name) { _, v in if v.count > 40 { name = String(v.prefix(40)) } }

@@ -20,5 +20,12 @@ says what evidence the decision rests on and what would make us revisit it.
 | [0012](0012-app-switcher-masking.md) | Safety and Messages are masked in the app switcher; no FLAG_SECURE | Accepted |
 | [0013](0013-app-attest-play-integrity.md) | App Attest / Play Integrity evaluated; not adopted until store accounts exist | Proposed |
 | [0014](0014-focus-supervision.md) | Focus: recipient-chosen apps, local shield (iOS Family Controls, Android scoped accessibility service), always finite | Proposed |
+| [0015](0015-challenge-lifecycle-and-escape.md) | Challenge state and escape survive window changes | Accepted (Android) |
+| [0016](0016-android-direct-boot.md) | Android alarms ring before the first unlock | Accepted |
+| [0017](0017-app-integrity-evaluation.md) | App Attest / Play Integrity: evaluated, not enforced in the prototype | Accepted |
+| [0018](0018-android-sos-position.md) | Android SOS shares one position | Accepted |
+| [0019](0019-durable-android-routine-end.md) | Ending a routine on Android is durable offline | Accepted |
 | [0020](0020-daybreak-design-system-and-motion.md) | Daybreak design system: outline/container roles, increased contrast, motion tokens, original duck, shared delivery-trail rule | Accepted (visual parts superseded by 0021) |
 | [0021](0021-bloom-visual-refresh.md) | Bloom: reference-image palette with petal families, flat cards, owned icon set, bento tiles, quick actions, hero cards | Accepted |
+| [0022](0022-daylight-native-redesign.md) | Daylight: native visual system | Accepted |
+| [0023](0023-mac-companion.md) | The Mac app is a companion with its own alarm clock; never the primary device | Accepted |

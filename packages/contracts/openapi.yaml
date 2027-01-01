@@ -6221,6 +6221,8 @@ paths:
                       const: ios
                     - type: string
                       const: android
+                    - type: string
+                      const: macos
                 osVersion:
                   type: string
                   minLength: 1
@@ -6542,7 +6544,7 @@ paths:
   /v1/devices/{id}/primary:
     post:
       operationId: setPrimaryDevice
-      summary: Choose the phone that rings for wake alarms. Other devices get passive updates.
+      summary: Choose the phone that rings for wake alarms. Other devices get passive updates; a Mac cannot be chosen.
       tags:
         - devices
       x-wakeme-auth: user

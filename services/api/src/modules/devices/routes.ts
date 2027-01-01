@@ -1,8 +1,10 @@
 import Type from 'typebox';
+import { secondsSinceAuthentication } from '../../http/auth.ts';
 import { isValidPublicKey } from '../../http/device-auth.ts';
-import { forbidden, notFound, unprocessable } from '../../http/errors.ts';
+import { conflict, forbidden, notFound, unprocessable } from '../../http/errors.ts';
 import { IdParams, Instant, Nullable, Obj, iso, route, type RouteDef } from '../../http/route.ts';
 import type { Queryable } from '../../db/db.ts';
+import { pushProviderFor } from '../../push/gateway.ts';
 import { appendSync, audit, type DeviceCapabilities, type DeviceRow } from '../identity/repo.ts';
 
 const Capabilities = Obj({
@@ -51,6 +53,9 @@ export function readinessIssues(d: DeviceRow): string[] {
   if (d.platform === 'ios') {
     if (c.alarmAuthorized !== true) issues.push('alarm_permission_missing');
     if (c.timeSensitiveAuthorized === false) issues.push('time_sensitive_off');
+  } else if (d.platform === 'macos') {
+    // A Mac rings its own copy while it is awake (ADR 0023); macOS has no alarm permission to report.
+    if (c.timeSensitiveAuthorized === false) issues.push('time_sensitive_off');
   } else {
     if (c.exactAlarmPermitted !== true) issues.push('exact_alarm_permission_missing');
     if (c.fullScreenIntentPermitted === false) issues.push('full_screen_alarm_off');
@@ -58,6 +63,8 @@ export function readinessIssues(d: DeviceRow): string[] {
   }
   return issues;
 }
+
+const primaryMustBeAPhone = () => unprocessable('primary_must_be_a_phone', 'Only a phone can be the device that rings for wake alarms.');
 
 function dto(d: DeviceRow, primaryId: string | null): Type.Static<typeof Device> {
   return {
@@ -92,7 +99,7 @@ export const deviceRoutes: RouteDef[] = [
     rateLimit: { max: 20, timeWindow: '1 hour' },
     body: Obj({
       installId: Type.String({ minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }),
-      platform: Type.Union([Type.Literal('ios'), Type.Literal('android')]),
+      platform: Type.Union([Type.Literal('ios'), Type.Literal('android'), Type.Literal('macos')]),
       osVersion: Type.String({ minLength: 1, maxLength: 32 }),
       appBuild: Type.String({ minLength: 1, maxLength: 32 }),
       publicKey: Type.String({ minLength: 40, maxLength: 512, description: 'base64 SPKI DER, EC P-256' }),
@@ -101,10 +108,17 @@ export const deviceRoutes: RouteDef[] = [
       makePrimary: Type.Optional(Type.Boolean()),
     }),
     response: Device,
-    handler: async ({ body, user, deps, now }) => {
+    handler: async ({ body, user, claims, deps, now }) => {
       if (!isValidPublicKey(body.publicKey)) throw unprocessable('invalid_public_key', 'Device key must be an EC P-256 public key.');
-      if (body.push && body.push.provider !== (body.platform === 'ios' ? 'apns' : 'fcm')) throw unprocessable('push_provider_mismatch', 'Push provider does not match the platform.');
+      if (body.push && body.push.provider !== pushProviderFor(body.platform)) throw unprocessable('push_provider_mismatch', 'Push provider does not match the platform.');
+      if (body.platform === 'macos' && body.makePrimary) throw primaryMustBeAPhone();
       return deps.db.tx(async (q) => {
+        // Signed out from another device: only a new sign-in brings this one back, not the session it kept.
+        const gone = (await q.query<{ revoked_at: Date }>('select revoked_at from devices where user_id = $1 and install_id = $2 and revoked_at is not null', [user.id, body.installId])).rows[0];
+        const age = claims ? secondsSinceAuthentication(claims, now) : null;
+        if (gone && (age === null || now.getTime() - age * 1000 < Math.floor(gone.revoked_at.getTime() / 1000) * 1000)) {
+          throw forbidden('device_signed_out', 'This device was signed out. Sign in again to use it.');
+        }
         const r = await q.query<DeviceRow>(
           `insert into devices (user_id, install_id, platform, os_version, app_build, public_key, push_provider, push_token, push_environment, capabilities, last_seen_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
@@ -114,6 +128,8 @@ export const deviceRoutes: RouteDef[] = [
              push_environment = coalesce(excluded.push_environment, devices.push_environment),
              push_token_invalid_at = case when excluded.push_token is not null then null else devices.push_token_invalid_at end,
              capabilities = excluded.capabilities, last_seen_at = excluded.last_seen_at, revoked_at = null
+             -- An installation never turns from a phone into a Mac: that would smuggle a Mac in as primary.
+             where (devices.platform = 'macos') = (excluded.platform = 'macos')
            returning *`,
           [
             user.id,
@@ -129,10 +145,11 @@ export const deviceRoutes: RouteDef[] = [
             now,
           ],
         );
-        const device = r.rows[0]!;
+        const device = r.rows[0];
+        if (!device) throw conflict('install_id_in_use', 'This installation is already registered as another kind of device.');
         if (body.push) await claimPushToken(q, device.id, body.push.token);
         let primary = user.primary_device_id;
-        if ((body.makePrimary || !primary) && primary !== device.id) {
+        if (body.platform !== 'macos' && (body.makePrimary || !primary) && primary !== device.id) {
           await q.query('update users set primary_device_id = $2, updated_at = $3 where id = $1', [user.id, device.id, now]);
           primary = device.id;
           // Phones learn which one rings from the profile (ADR 0007).
@@ -196,7 +213,7 @@ export const deviceRoutes: RouteDef[] = [
     method: 'POST',
     url: '/v1/devices/:id/primary',
     operationId: 'setPrimaryDevice',
-    summary: 'Choose the phone that rings for wake alarms. Other devices get passive updates.',
+    summary: 'Choose the phone that rings for wake alarms. Other devices get passive updates; a Mac cannot be chosen.',
     tags: ['devices'],
     auth: 'user',
     params: IdParams,
@@ -206,6 +223,7 @@ export const deviceRoutes: RouteDef[] = [
         const r = await q.query<DeviceRow>('select * from devices where id = $1 and user_id = $2 and revoked_at is null', [params.id, user.id]);
         const d = r.rows[0];
         if (!d) throw notFound('device');
+        if (d.platform === 'macos') throw primaryMustBeAPhone();
         await q.query('update users set primary_device_id = $2, updated_at = $3 where id = $1', [user.id, d.id, now]);
         await appendSync(q, [user.id], 'me', user.id);
         return dto(d, d.id);
@@ -227,9 +245,9 @@ export const deviceRoutes: RouteDef[] = [
         if (r.rowCount === 0) throw notFound('device');
         const cleared = user.primary_device_id === params.id;
         if (cleared) {
-          // The most recently seen remaining device rings from now on; with no primary at all,
-          // every remaining phone would count as primary and ring (ADR 0007).
-          const next = await q.query<{ id: string }>('select id from devices where user_id = $1 and revoked_at is null order by last_seen_at desc nulls last, created_at desc limit 1', [user.id]);
+          // The most recently seen remaining phone rings from now on; with no primary at all,
+          // every remaining phone would count as primary and ring (ADR 0007). Never a Mac (ADR 0023).
+          const next = await q.query<{ id: string }>(`select id from devices where user_id = $1 and platform <> 'macos' and revoked_at is null order by last_seen_at desc nulls last, created_at desc limit 1`, [user.id]);
           await q.query('update users set primary_device_id = $2, updated_at = $3 where id = $1', [user.id, next.rows[0]?.id ?? null, now]);
           await appendSync(q, [user.id], 'me', user.id);
         }

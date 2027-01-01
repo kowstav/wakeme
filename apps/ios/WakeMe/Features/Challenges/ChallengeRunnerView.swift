@@ -97,9 +97,9 @@ private struct StepView: View {
                 SecondaryButton(title: option) { onAnswer(.index(i)) }
             }
         case let .shortAnswer(_, prompt, _):
-            TextAnswer(prompt: prompt, keyboard: .default) { onAnswer(.text($0)) }
+            TextAnswer(prompt: prompt, keyboard: .code) { onAnswer(.text($0)) }
         case let .math(_, operands, op, _):
-            TextAnswer(prompt: operands.map(String.init).joined(separator: " \(symbol(op)) ") + " = ?", keyboard: .numbersAndPunctuation) { onAnswer(.text($0)) }
+            TextAnswer(prompt: operands.map(String.init).joined(separator: " \(symbol(op)) ") + " = ?", keyboard: .number) { onAnswer(.text($0)) }
         case let .memoryOrder(_, prompt, items, seconds):
             MemoryOrderStep(prompt: prompt, items: items, seconds: seconds) { onAnswer(.order($0)) }
         case let .chess(_, prompt, fen, _, _):
@@ -108,7 +108,7 @@ private struct StepView: View {
             TimerStep(prompt: prompt, seconds: seconds) { onAnswer(.elapsed($0)) }
         case let .qrCode(_, prompt, _):
             // Typed code only for now: scanning needs camera access, which this app doesn't request yet.
-            TextAnswer(prompt: prompt + "\nType the letters printed under the code.", keyboard: .asciiCapable) { onAnswer(.text($0)) }
+            TextAnswer(prompt: prompt + "\nType the letters printed under the code.", keyboard: .code) { onAnswer(.text($0)) }
         case let .selfAttested(_, prompt, items, _, alternative):
             Checklist(prompt: prompt, items: items, alternative: alternative) { onAnswer(.checked($0)) }
         }
@@ -132,7 +132,7 @@ private struct Prompt: View {
 
 private struct TextAnswer: View {
     let prompt: String
-    let keyboard: UIKeyboardType
+    let keyboard: FieldKind
     let onSubmit: (String) -> Void
     @State private var text = ""
 
@@ -140,7 +140,7 @@ private struct TextAnswer: View {
         VStack(alignment: .leading, spacing: WMSpacing.md) {
             Prompt(prompt)
             TextField("Your answer", text: $text)
-                .keyboardType(keyboard).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .field(keyboard)
                 .font(.title2)
                 .padding(WMSpacing.sm)
                 .background(WMColor.surfaceRaised, in: RoundedRectangle(cornerRadius: WMRadius.sm))
@@ -236,7 +236,7 @@ private struct ChessStep: View {
             .overlay(Rectangle().stroke(WMColor.border))
             Text("Or type the move, like a1a8 (from square, to square).").foregroundStyle(WMColor.textSecondary)
             TextField("Move", text: $typed)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .field(.code)
                 .padding(WMSpacing.sm)
                 .background(WMColor.surfaceRaised, in: RoundedRectangle(cornerRadius: WMRadius.sm))
                 .overlay(RoundedRectangle(cornerRadius: WMRadius.sm).stroke(WMColor.outline))

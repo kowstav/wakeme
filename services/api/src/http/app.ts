@@ -6,6 +6,7 @@ import { userBySubject, type DeviceRow, type UserRow } from '../modules/identity
 import { bearerToken, type AuthClaims } from './auth.ts';
 import { verifyDeviceRequest } from './device-auth.ts';
 import { AppError, forbidden, unauthorized, type ErrorBody } from './errors.ts';
+import { registerWebLinks } from './web-links.ts';
 import type { Ctx, RouteDef } from './route.ts';
 
 declare module 'fastify' {
@@ -126,6 +127,8 @@ export async function buildApp(deps: Deps, routes: RouteDef[], opts: AppOptions 
     errorResponseBuilder: (_req, ctx) =>
       new AppError(429, 'rate_limited', 'Too many requests. Try again shortly.', { retryAfterSeconds: Math.max(1, Math.ceil(ctx.ttl / 1000)) }),
   });
+
+  registerWebLinks(app, deps.config);
 
   for (const r of routes) {
     app.route({

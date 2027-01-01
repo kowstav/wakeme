@@ -60,6 +60,17 @@ const config: Config = {
   supabaseAdmin: null,
   corsOrigins: [],
 };
+/** Same as the tests' storage, with addresses on this backend so the apps can really upload and play sounds. */
+class DevStorage extends MemoryStorage {
+  readonly #origin = `http://127.0.0.1:${config.port}/dev/storage/`;
+  override presignPut(...args: Parameters<MemoryStorage['presignPut']>) {
+    return { ...super.presignPut(...args), url: this.#origin + args[0] };
+  }
+  override presignGet(...args: Parameters<MemoryStorage['presignGet']>) {
+    return { ...super.presignGet(...args), url: this.#origin + args[0] };
+  }
+}
+const storage = new DevStorage();
 const push = new RecordingPushGateway();
 const deps: Deps = {
   config,
@@ -67,7 +78,7 @@ const deps: Deps = {
   now: () => new Date(),
   verifyToken: jwksVerifier(config.auth, createLocalJWKSet({ keys: [jwk] })),
   push,
-  storage: new MemoryStorage(),
+  storage,
   ai: config.ai ? new AnthropicChallengeAuthor(config.ai) : new ScriptedChallengeAuthor(),
   revenueCat: new FakeRevenueCat(),
   authAdmin: new RecordingAuthAdmin(),
@@ -107,8 +118,24 @@ app.get<{ Querystring: { after?: string } }>('/dev/pushes', async (req) => {
       platform: p.target.platform,
       alert: p.message.alert ?? null,
       data: p.message.data,
-      ...(p.target.platform === 'ios' ? { apns: ApnsClient.payload(p.message) } : {}),
+      ...(p.target.provider === 'apns' ? { apns: ApnsClient.payload(p.target.platform, p.message) } : {}),
     }));
+});
+
+// Stands in for the private bucket. Account credentials must never be sent to it.
+await app.register(async (s) => {
+  s.addContentTypeParser(['audio/mp4', 'audio/wav'], { parseAs: 'buffer', bodyLimit: 1_048_576 }, (_req, body, done) => done(null, body));
+  s.addHook('onRequest', async (req, reply) => {
+    if (req.headers.authorization || req.headers['x-wakeme-device']) return reply.code(400).send({ error: 'credentials sent to storage' });
+  });
+  s.put<{ Params: { '*': string }; Body: Buffer }>('/dev/storage/*', async (req) => {
+    storage.objects.set(req.params['*'], req.body);
+    return {};
+  });
+  s.get<{ Params: { '*': string } }>('/dev/storage/*', async (req, reply) => {
+    const file = storage.objects.get(req.params['*']);
+    return file ? reply.type('application/octet-stream').send(file) : reply.code(404).send({ error: 'not found' });
+  });
 });
 
 const worker = new Worker(deps);

@@ -24,7 +24,7 @@ struct SafetyView: View {
     private var sharer: LocationSharer { .shared }
 
     var body: some View {
-        List {
+        ScreenList {
             if offline {
                 StatusPill(text: "You're offline. Showing what was last loaded.", tone: .warning, icon: toneIcon(.warning)).bentoRow()
             }
@@ -63,6 +63,11 @@ struct SafetyView: View {
                     }
                 }
                 Section {
+                    #if os(macOS)
+                    // A Mac greys its own prominent buttons in a window that isn't in front, and this
+                    // one has to be readable at a glance.
+                    DangerButton(title: "Send SOS to friends") { composing = .sos }.disabled(busy || friends.isEmpty)
+                    #else
                     Button(role: .destructive) { composing = .sos } label: {
                         Text("Send SOS to friends").font(WMFont.cardTitle).frame(maxWidth: .infinity, minHeight: WMSize.minTouchTarget)
                     }
@@ -70,6 +75,7 @@ struct SafetyView: View {
                     .tint(WMColor.dangerFill)
                     .foregroundStyle(WMColor.textOnDanger)
                     .disabled(busy || friends.isEmpty)
+                    #endif
                 } footer: {
                     Text("Not an emergency service. In an emergency, call your local emergency number.")
                 }
@@ -87,6 +93,7 @@ struct SafetyView: View {
                 composing = nil
                 Task { await start(kind, viewers: viewers, minutes: minutes, shareLocation: shareLocation, checkinMinutes: checkinMinutes, note: note) }
             }
+            .sheetSize()
         }
         .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) { Button("OK") { message = nil } }
     }
@@ -114,7 +121,7 @@ struct SafetyView: View {
             if !removed.isEmpty { Text("No longer visible to \(removed.joined(separator: ", ")).").foregroundStyle(WMColor.textSecondary) }
             StatusPill(text: s.shareLocation ? "Location: shared" : "Location: not shared", tone: s.shareLocation ? .info : .neutral)
             if s.shareLocation && sharer.active?.sessionId != s.id {
-                Text("This phone isn't sending its location for this right now.").foregroundStyle(WMColor.textSecondary)
+                Text("This \(Device.word) isn't sending its location for this right now.").foregroundStyle(WMColor.textSecondary)
                 SecondaryButton(title: "Send my location again") {
                     Task {
                         if await LocationPermission.shared.request() { sharer.start(s, viewerNames: viewers, api: app.api) }
@@ -320,7 +327,7 @@ private struct StartSafetySheet: View {
                 }
             }
             .navigationTitle(kind == .sos ? "Send SOS" : kind == .checkin ? "Check in later" : "Share my location")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

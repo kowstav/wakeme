@@ -2,9 +2,16 @@
 // ids and harmless display text only: no message bodies, quiz content or
 // coordinates. Provider acceptance is recorded as such, not as "ringing".
 
+export type DevicePlatform = 'ios' | 'android' | 'macos';
+
+/** Apple platforms use APNs, Android uses FCM. */
+export function pushProviderFor(platform: DevicePlatform): 'apns' | 'fcm' {
+  return platform === 'android' ? 'fcm' : 'apns';
+}
+
 export interface PushTarget {
   deviceId: string;
-  platform: 'ios' | 'android';
+  platform: DevicePlatform;
   provider: 'apns' | 'fcm';
   token: string;
   environment: 'sandbox' | 'production' | null;
@@ -17,7 +24,7 @@ export interface PushAlert {
   titleLocKey?: string;
   locKey?: string;
   locArgs?: string[];
-  /** Bundled sound file name, or null for silent. */
+  /** Sound file name (soundFileName), or null for silent. */
   sound: string | null;
   interruption: 'passive' | 'active' | 'time-sensitive';
   category?: string;
@@ -87,8 +94,19 @@ export class RecordingPushGateway implements PushGateway {
   }
 }
 
-/** Maps bundled sound ids to the file names shipped in both apps. */
+const RECORDING = /^media:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+/**
+ * Maps bundled sound ids to the file names shipped in the apps, and an approved recording to the
+ * name the iPhone app keeps it under. iOS plays its default sound when that file isn't there.
+ */
 export function soundFileName(soundId: string): string {
   if (soundId.startsWith('bundled:')) return `${soundId.slice('bundled:'.length).replace(/\./g, '_')}.wav`;
-  return 'default';
+  const recording = RECORDING.exec(soundId)?.[1];
+  return recording ? `voice-${recording.toLowerCase()}.caf` : 'default';
+}
+
+/** Only iPhones can play a recording from a push; the other apps know the shipped sounds. */
+export function pushSoundFor(platform: DevicePlatform, sound: string): string {
+  return platform !== 'ios' && sound.startsWith('voice-') ? 'default' : sound;
 }

@@ -57,7 +57,7 @@ struct GrantEditorView: View {
             .scrollContentBackground(.hidden)
             .background(WMColor.surface)
             .navigationTitle("What can \(name) do?")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -65,7 +65,7 @@ struct GrantEditorView: View {
                 }
             }
             .task { await load() }
-            .sheet(isPresented: $reauth) { ConfirmIdentityView { Task { await save() } } }
+            .sheet(isPresented: $reauth) { ConfirmIdentityView { Task { await save() } }.sheetSize(height: 420) }
             .alert("Hear \(name)'s quacks?", isPresented: $askToHear) {
                 Button("Allow notifications") {
                     Task {
@@ -294,7 +294,8 @@ struct SoundToggles: View {
     static let all = ["bundled:quack.classic", "bundled:quack.double", "bundled:chime.soft", "bundled:bell.bright", "bundled:rise.gentle", "bundled:pulse.wake"]
 
     var body: some View {
-        ForEach(Self.all, id: \.self) { id in
+        // Recordings you made or approved can be allowed too; nobody else's.
+        ForEach(Self.all + SoundLibrary.shared.ready, id: \.self) { id in
             Toggle(sharedSoundName(id), isOn: Binding(
                 get: { sounds.contains(id) },
                 set: { on in

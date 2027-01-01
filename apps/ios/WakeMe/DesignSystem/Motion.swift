@@ -81,11 +81,15 @@ struct WMZoomTransition: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
+        #if os(iOS)
         if reduceMotion {
             content
         } else {
             content.navigationTransition(.zoom(sourceID: id, in: namespace))
         }
+        #else
+        content // macOS has no zoom navigation transition
+        #endif
     }
 }
 

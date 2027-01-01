@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 import WakeMeCore
 
@@ -132,6 +133,7 @@ struct DangerButton: View {
     let title: String
     var icon: WMIcon? = nil
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(role: .destructive, action: action) {
@@ -144,6 +146,7 @@ struct DangerButton: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : WMOpacity.disabled)
     }
 }
 
@@ -354,6 +357,9 @@ extension View {
         listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: WMSpacing.xs, leading: 0, bottom: WMSpacing.xs, trailing: 0))
+            #if os(macOS)
+            .environment(\.wmOnCard, true) // a Mac's grouped form always draws its card behind the row
+            #endif
     }
 }
 
@@ -398,10 +404,10 @@ struct StatusPill: View {
         .background(fill, in: Capsule())
         .animation(WMMotion.standard, value: text)
         .onChange(of: text) { _, new in
-            if announce { UIAccessibility.post(notification: .announcement, argument: new) }
+            if announce { AccessibilityNotification.Announcement(new).post() }
         }
         .onAppear {
-            if announce { UIAccessibility.post(notification: .announcement, argument: text) }
+            if announce { AccessibilityNotification.Announcement(text).post() }
         }
     }
 
@@ -625,6 +631,10 @@ struct AppSwitcherCover: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
+        #if os(macOS)
+        // A Mac has no app switcher snapshots, and a window beside the one in use must stay readable.
+        content
+        #else
         content.overlay {
             if scenePhase != .active {
                 ZStack {
@@ -634,6 +644,7 @@ struct AppSwitcherCover: ViewModifier {
                 .ignoresSafeArea()
             }
         }
+        #endif
     }
 }
 

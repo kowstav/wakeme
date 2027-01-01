@@ -2,7 +2,7 @@ import Type from 'typebox';
 import { COMMAND_CAPABILITIES, EXPIRY_BOUNDS, evaluateCommand, type CommandCapability, type CommandRequest } from '@wakeme/policy';
 import type { Queryable } from '../../db/db.ts';
 import { Nullable } from '../../http/route.ts';
-import { deviceReadiness, primaryDevice, recipientSettings, type UserRow } from '../identity/repo.ts';
+import { commandDevice, deviceReadiness, recipientSettings, type UserRow } from '../identity/repo.ts';
 import { toSnapshot, type GrantRow } from '../grants/repo.ts';
 
 export const FriendAction = Type.Object({
@@ -33,7 +33,7 @@ function sampleRequest(capability: CommandCapability, grant: GrantRow): CommandR
  * actions are presented as available; disabled ones carry a literal reason.
  */
 export async function friendActions(q: Queryable, me: UserRow, friend: UserRow, theirGrant: GrantRow | null, now: Date, disabled: ReadonlySet<string>) {
-  const device = deviceReadiness(await primaryDevice(q, friend));
+  const device = deviceReadiness(await commandDevice(q, friend));
   const zero = { count: 0, oldestAt: null };
   return COMMAND_CAPABILITIES.map((capability) => {
     const granted = !!theirGrant && theirGrant.capabilities.includes(capability);

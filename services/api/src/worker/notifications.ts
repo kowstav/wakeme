@@ -2,31 +2,34 @@ import type { PushAlert } from '../push/gateway.ts';
 import { soundFileName } from '../push/gateway.ts';
 
 // Literal, minimal notification copy. Keys are localized by the apps; the
-// English strings are the fallback APNs shows if a key is missing. No message
+// The Apple apps look the keys up in en.lproj/Localizable.strings and Android in strings.xml;
+// test/push-copy.test.ts keeps both in step with the English here. No message
 // bodies, quiz content, goals or coordinates ever appear in a notification.
 
-export type Template =
-  | 'nudge'
-  | 'wake'
-  | 'focus'
-  | 'checkin_request'
-  | 'location_request'
-  | 'outcome_acknowledged'
-  | 'outcome_challenge_completed'
-  | 'outcome_bypassed'
-  | 'plan_proposed'
-  | 'plan_accepted'
-  | 'plan_challenge_completed'
-  | 'plan_bypassed'
-  | 'message_direct'
-  | 'message_circle'
-  | 'sound_offered'
-  | 'sos'
-  | 'checkin_started'
-  | 'share_started'
-  | 'checked_in'
-  | 'checkin_missed'
-  | 'safety_acknowledged';
+export const TEMPLATES = [
+  'nudge',
+  'wake',
+  'focus',
+  'checkin_request',
+  'location_request',
+  'outcome_acknowledged',
+  'outcome_challenge_completed',
+  'outcome_bypassed',
+  'plan_proposed',
+  'plan_accepted',
+  'plan_challenge_completed',
+  'plan_bypassed',
+  'message_direct',
+  'message_circle',
+  'sound_offered',
+  'sos',
+  'checkin_started',
+  'share_started',
+  'checked_in',
+  'checkin_missed',
+  'safety_acknowledged',
+] as const;
+export type Template = (typeof TEMPLATES)[number];
 
 interface Copy {
   title: string;

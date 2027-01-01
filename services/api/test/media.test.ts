@@ -97,6 +97,9 @@ describe('private sound uploads', () => {
     assert.equal((await tryGrant()).body.error.code, 'sound_not_in_library');
     await h.req('POST', `/v1/media/${id}/offer`, { user: maya, body: { toUserId: alex.id } });
     assert.equal((await tryGrant()).body.error.code, 'sound_not_in_library', 'an offer is not approval');
+    await h.drain();
+    const told = h.push.sent.at(-1)!.message;
+    assert.deepEqual(told.data, { t: 'sound' }, 'the notification leads to the sounds screen');
     await h.req('POST', `/v1/sound-library/${id}/decision`, { user: alex, body: { approve: true } });
     assert.equal((await tryGrant()).status, 201);
     const dl = await h.req('GET', `/v1/media/${id}/download`, { user: alex });

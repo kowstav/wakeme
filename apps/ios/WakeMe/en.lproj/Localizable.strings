@@ -1,0 +1,46 @@
+/* Notifications the server sends by key (services/api/src/worker/notifications.ts).
+   %1$@ is the friend's name, %2$@ minutes, %3$@ the circle. services/api/test/push-copy.test.ts
+   checks this file against the server. */
+
+"push.nudge.title" = "%1$@";
+"push.nudge.body" = "Quack! 🦆";
+"push.wake.title" = "%1$@ is waking you up";
+"push.wake.body" = "Open Wake Me to start your wake-up.";
+"push.focus.title" = "%1$@ asks you to focus";
+"push.focus.body" = "A %2$@-minute focus session. You choose whether to start it.";
+"push.checkin_request.title" = "%1$@ is checking on you";
+"push.checkin_request.body" = "Let them know you're OK.";
+"push.location_request.title" = "%1$@ asked where you are";
+"push.location_request.body" = "Nothing is shared unless you choose to share.";
+"push.outcome_acknowledged.title" = "%1$@";
+"push.outcome_acknowledged.body" = "Saw your request 👍";
+"push.outcome_challenge_completed.title" = "%1$@";
+"push.outcome_challenge_completed.body" = "Finished the wake-up challenge ☀️";
+"push.outcome_bypassed.title" = "%1$@";
+"push.outcome_bypassed.body" = "Ended the wake-up without the challenge.";
+"push.plan_proposed.title" = "%1$@ suggested a wake-up routine";
+"push.plan_proposed.body" = "Review it. Nothing changes until you accept.";
+"push.plan_accepted.title" = "%1$@";
+"push.plan_accepted.body" = "Accepted your wake-up routine.";
+"push.plan_challenge_completed.title" = "%1$@";
+"push.plan_challenge_completed.body" = "Finished their wake-up challenge ☀️";
+"push.plan_bypassed.title" = "%1$@";
+"push.plan_bypassed.body" = "Ended their wake-up without the challenge.";
+"push.message_direct.title" = "%1$@";
+"push.message_direct.body" = "New message";
+"push.message_circle.title" = "%3$@";
+"push.message_circle.body" = "New message from %1$@";
+"push.sound_offered.title" = "%1$@";
+"push.sound_offered.body" = "Shared a sound with you. Approve it to let it play.";
+"push.sos.title" = "SOS from %1$@";
+"push.sos.body" = "Open Wake Me to see what they shared. Call emergency services if needed.";
+"push.checkin_started.title" = "%1$@";
+"push.checkin_started.body" = "Started a check-in with you.";
+"push.share_started.title" = "%1$@";
+"push.share_started.body" = "Is sharing their location with you for a limited time.";
+"push.checked_in.title" = "%1$@";
+"push.checked_in.body" = "Checked in: they're OK.";
+"push.checkin_missed.title" = "%1$@";
+"push.checkin_missed.body" = "Hasn't checked in yet. Try reaching them.";
+"push.safety_acknowledged.title" = "%1$@";
+"push.safety_acknowledged.body" = "Saw your alert.";

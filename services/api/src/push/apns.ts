@@ -1,7 +1,7 @@
 import { connect, constants, type ClientHttp2Session } from 'node:http2';
 import { importPKCS8, SignJWT } from 'jose';
 import type { ApnsConfig } from '../config.ts';
-import type { ProviderClient, PushMessage, PushResult, PushTarget } from './gateway.ts';
+import { pushSoundFor, type DevicePlatform, type ProviderClient, type PushMessage, type PushResult, type PushTarget } from './gateway.ts';
 
 const TOKEN_INVALID_REASONS = new Set(['BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic', 'ExpiredToken']);
 const REFRESH_REASONS = new Set(['ExpiredProviderToken', 'InvalidProviderToken']);
@@ -50,7 +50,7 @@ export class ApnsClient implements ProviderClient {
     return s;
   }
 
-  static payload(message: PushMessage): Record<string, unknown> {
+  static payload(platform: DevicePlatform, message: PushMessage): Record<string, unknown> {
     if (message.background || !message.alert) return { aps: { 'content-available': 1 }, wm: message.data };
     const a = message.alert;
     const aps: Record<string, unknown> = {
@@ -63,7 +63,7 @@ export class ApnsClient implements ProviderClient {
       'interruption-level': a.interruption,
       'mutable-content': 1,
     };
-    if (a.sound) aps['sound'] = a.sound;
+    if (a.sound) aps['sound'] = pushSoundFor(platform, a.sound);
     if (a.category) aps['category'] = a.category;
     if (a.threadId) aps['thread-id'] = a.threadId;
     return { aps, wm: message.data };
@@ -72,7 +72,7 @@ export class ApnsClient implements ProviderClient {
   async send(target: PushTarget, message: PushMessage, retried = false): Promise<PushResult> {
     if (!/^[0-9a-fA-F]{64,200}$/.test(target.token)) return { status: 'rejected', reason: 'BadDeviceToken', tokenInvalid: true };
     const origin = this.origin(target);
-    const body = JSON.stringify(ApnsClient.payload(message));
+    const body = JSON.stringify(ApnsClient.payload(target.platform, message));
     if (Buffer.byteLength(body) > 4096) return { status: 'rejected', reason: 'PayloadTooLarge', tokenInvalid: false };
     const headers: Record<string, string> = {
       [constants.HTTP2_HEADER_METHOD]: 'POST',

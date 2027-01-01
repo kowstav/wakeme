@@ -30,17 +30,30 @@ enum AnimalSounds {
     static func sound(_ id: String) -> AnimalSound? { all.first { $0.id == id } }
 }
 
-/// Plays a bundled sound on this phone only, at media volume. A preview never sends anything.
+/// Plays a bundled sound on this device only, at media volume. A preview never sends anything.
 @MainActor
 final class SoundPreview {
     static let shared = SoundPreview()
     private var player: AVAudioPlayer?
 
     func play(_ soundId: String = AnimalSounds.defaultId) {
-        let file = soundId.replacingOccurrences(of: "bundled:", with: "").replacingOccurrences(of: ".", with: "_")
-        guard let url = Bundle.main.url(forResource: file, withExtension: "wav") else { return }
+        guard let url = AlarmSound.url(for: soundId) else { return }
+        play(file: url)
+    }
+
+    func play(file: URL) { start(try? AVAudioPlayer(contentsOf: file)) }
+    func play(data: Data) { start(try? AVAudioPlayer(data: data)) }
+
+    func stop() {
+        player?.stop()
+        player = nil
+    }
+
+    private func start(_ next: AVAudioPlayer?) {
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.duckOthers])
-        player = try? AVAudioPlayer(contentsOf: url)
+        #endif
+        player = next
         player?.play()
     }
 }

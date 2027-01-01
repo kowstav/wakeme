@@ -7,7 +7,7 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import type { AddressInfo } from 'node:net';
 import { ApnsClient } from '../src/push/apns.ts';
 import { FcmClient } from '../src/push/fcm.ts';
-import { RoutingPushGateway, type PushMessage, type PushTarget } from '../src/push/gateway.ts';
+import { pushSoundFor, RoutingPushGateway, soundFileName, type PushMessage, type PushTarget } from '../src/push/gateway.ts';
 import { renderAlert } from '../src/worker/notifications.ts';
 
 const iosTarget: PushTarget = { deviceId: 'd1', platform: 'ios', provider: 'apns', token: 'a'.repeat(64), environment: 'sandbox' };
@@ -64,6 +64,22 @@ describe('APNs client (HTTP/2, token auth)', () => {
     assert.equal(body.aps['interruption-level'], 'time-sensitive');
     assert.equal(body.aps.alert['loc-key'], 'push.nudge.body');
     assert.deepEqual(body.wm, { t: 'command', id: 'cmd-1', cap: 'nudge.send' });
+    client.close();
+  });
+
+  it('names an approved recording for iPhones only, and never a path', async () => {
+    const client = new ApnsClient({ keyId: 'KEY123', teamId: 'TEAM456', privateKey: pem, topic: 'app.wakeme.ios', origin });
+    const id = '0B9C7A52-3F0E-4C8B-9A61-5D2E7F301122';
+    const sound = soundFileName(`media:${id}`);
+    assert.equal(sound, `voice-${id.toLowerCase()}.caf`);
+    const message = { ...nudge(), alert: { ...nudge().alert!, sound } };
+    await client.send(iosTarget, message);
+    assert.equal(JSON.parse(seen.at(-1)!.body).aps.sound, sound);
+    await client.send({ ...iosTarget, platform: 'macos' }, message);
+    assert.equal(JSON.parse(seen.at(-1)!.body).aps.sound, 'default');
+    assert.equal(pushSoundFor('android', sound), 'default');
+    assert.equal(pushSoundFor('android', 'quack_classic.wav'), 'quack_classic.wav');
+    for (const bad of ['media:../../x', 'media:', `media:${id}/../x`, 'other']) assert.equal(soundFileName(bad), 'default', bad);
     client.close();
   });
 

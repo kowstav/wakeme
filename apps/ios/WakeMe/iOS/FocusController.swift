@@ -5,15 +5,6 @@ import ManagedSettings
 import Observation
 import WakeMeCore
 
-/// A friend's focus request waiting for the recipient's choice; nothing starts until Start.
-struct FocusRequest: Codable, Equatable, Identifiable {
-    let commandId: String
-    let friendId: String
-    let friendName: String
-    let minutes: Int
-    var id: String { commandId }
-}
-
 /// Focus on iPhone (ADR 0014), mirroring Android's FocusStore + service: Family Controls with
 /// individual authorization, apps chosen with the system picker and kept on this phone, a
 /// Managed Settings shield while a session is active, and DeviceActivity schedules so the

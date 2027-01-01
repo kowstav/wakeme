@@ -1,9 +1,13 @@
-import UIKit
+#if os(macOS)
+import AppKit
+#endif
+import Foundation
 import UserNotifications
 import WakeMeAPI
 import WakeMeCore
 
-/// APNs on iPhone (mirrors Android's WakeMeMessagingService + IncomingHandler).
+/// APNs on iPhone and Mac (mirrors Android's WakeMeMessagingService + IncomingHandler). The system
+/// calls it as the app delegate: `PushCenter+iOS.swift`, `PushCenter+Mac.swift`.
 ///
 /// - Registers for remote notifications and keeps the server's token for this device current.
 /// - A friend's request is re-validated on this phone against the recipient's own cached grant
@@ -16,30 +20,25 @@ import WakeMeCore
 /// running, so local re-validation can't gate that case; it is bounded by the server's checks,
 /// the short expiry and the recipient's approved sounds. A wake request also arrives as a
 /// background update, which iOS may delay or drop; the visible alert is the fallback.
-final class PushCenter: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+@MainActor
+final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let tokenKey = "push.apnsToken"
+    #if os(macOS)
+    static var quitQuestion: NSAlert?
+    #endif
 
-    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+    /// At launch, before any notification can arrive.
+    func prepare() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.setNotificationCategories(Self.categories)
-        application.registerForRemoteNotifications()
-        return true
     }
 
     // MARK: token
 
-    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+    func received(_ deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         Task { await Self.store(token: hex) }
-    }
-
-    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        #if DEBUG && targetEnvironment(simulator)
-        // An unsigned Simulator build has no APNs entitlement. A stand-in token lets the dev
-        // backend address this device; CI then relays its pushes with `xcrun simctl push`.
-        Task { await Self.store(token: "simulator-" + DeviceKey.shared.installId.replacingOccurrences(of: "-", with: "")) }
-        #endif
     }
 
     /// Saves the token and tells the server, when this phone is already registered.
@@ -75,25 +74,26 @@ final class PushCenter: NSObject, UIApplicationDelegate, UNUserNotificationCente
 
     // MARK: incoming
 
-    /// Background updates: a wake request's native alarm path, or a hint to sync.
-    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        let data = pushData(fromUserInfo: userInfo)
+    /// Background updates: a wake request's native alarm path, or a hint to sync. Returns whether
+    /// there was anything to do.
+    func background(_ data: [String: String]) async -> Bool {
         switch data["t"] {
         case "command":
             _ = await IncomingRequests.handle(data, presenting: false)
-            return .newData
+            return true
         case "sync":
             await IncomingRequests.syncSoon()
-            return .newData
+            return true
         default:
-            return .noData
+            return false
         }
     }
 
     /// The app is open: re-validate first, and show nothing a revoked grant no longer allows.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let data = pushData(fromUserInfo: notification.request.content.userInfo)
-        guard data["t"] == "command" else { return [.banner, .list, .sound] }
+        // `cap` is what a request to this device carries; without it, this is news about one you sent.
+        guard data["t"] == "command", data["cap"] != nil else { return [.banner, .list, .sound] }
         switch await IncomingRequests.handle(data, presenting: true) {
         case .show: return [.banner, .list, .sound]
         case .showSilently: return [.banner, .list]
@@ -103,8 +103,17 @@ final class PushCenter: NSObject, UIApplicationDelegate, UNUserNotificationCente
 
     /// Taps and notification buttons.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let data = pushData(fromUserInfo: response.notification.request.content.userInfo)
-        guard data["t"] == "command", let id = data["id"] else { return }
+        let info = response.notification.request.content.userInfo
+        let data = pushData(fromUserInfo: info)
+        let tapped = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        #if os(macOS)
+        if MacAlarmNotices.isAlarmNotice(response.notification.request.identifier) {
+            if tapped { await MacAlarmNotices.opened(planId: info["planId"] as? String, occurrenceKey: info["occurrenceKey"] as? String, hasChallenge: info["hasChallenge"] as? Bool == true) }
+            return
+        }
+        #endif
+        if tapped { await MainActor.run { AppRouter.shared.open(push: data) } }
+        guard data["t"] == "command", data["cap"] != nil, let id = data["id"] else { return }
         // A tap is the first time the app sees a request that arrived while it wasn't running.
         if !(await GrantStore.shared.wasProcessed(id)) { _ = await IncomingRequests.handle(data, presenting: false) }
         switch response.actionIdentifier {
@@ -132,7 +141,7 @@ final class PushCenter: NSObject, UIApplicationDelegate, UNUserNotificationCente
     }
 }
 
-/// Decides what to do with one friend's request on this phone.
+/// Decides what to do with one friend's request on this device.
 enum IncomingRequests {
     enum Presentation { case show, showSilently, hide }
 

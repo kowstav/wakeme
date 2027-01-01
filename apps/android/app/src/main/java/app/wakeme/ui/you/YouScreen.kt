@@ -346,7 +346,7 @@ private fun PhonesSection(devices: List<DeviceDto>, thisDeviceId: String?, busy:
             Text("Phone for wake alarms", style = MaterialTheme.typography.titleMedium, color = WM.colors.textPrimary, modifier = Modifier.weight(1f))
         }
         devices.forEach { d ->
-            val label = (if (d.id == thisDeviceId) "This phone" else d.platform.replaceFirstChar { it.uppercase() } + (d.osVersion?.let { " $it" } ?: "")) +
+            val label = (if (d.id == thisDeviceId) "This phone" else if (d.platform == "macos") "Mac" else d.platform.replaceFirstChar { it.uppercase() } + (d.osVersion?.let { " $it" } ?: "")) +
                 (if (d.isPrimary) " · rings for wake alarms" else " · gets updates only")
             StatusPill(label, if (d.isPrimary) Tone.Success else Tone.Neutral, icon = if (d.isPrimary) WMIcon.Wake else WMIcon.Bell)
             if (d.readinessIssues.isNotEmpty() && d.id != thisDeviceId) Body("Needs setup.")
