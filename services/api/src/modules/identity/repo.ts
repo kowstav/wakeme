@@ -1,5 +1,6 @@
 import type { Queryable } from '../../db/db.ts';
 import type { RecipientSettings } from '@wakeme/policy';
+import type { DevicePlatform } from '../../push/gateway.ts';
 
 export interface UserRow {
   id: string;
@@ -25,7 +26,7 @@ export interface DeviceRow {
   id: string;
   user_id: string;
   install_id: string;
-  platform: 'ios' | 'android';
+  platform: DevicePlatform;
   os_version: string;
   app_build: string;
   public_key: string;
@@ -81,12 +82,29 @@ export async function primaryDevice(q: Queryable, user: UserRow): Promise<Device
   return r.rows[0] ?? null;
 }
 
+/**
+ * Where a friend's request goes. The primary phone when there is one. Someone who only uses Wake Me
+ * on a Mac still gets quacks, focus and safety requests there (most recently seen Mac first);
+ * alarm requests stay unavailable to them because `deviceReadiness` never calls a Mac alarm-capable.
+ */
+export async function commandDevice(q: Queryable, user: UserRow): Promise<DeviceRow | null> {
+  const phone = await primaryDevice(q, user);
+  if (phone) return phone;
+  const r = await q.query<DeviceRow>(
+    `select * from devices where user_id = $1 and platform = 'macos' and revoked_at is null and push_token is not null and push_token_invalid_at is null
+      order by last_seen_at desc, created_at desc limit 1`,
+    [user.id],
+  );
+  return r.rows[0] ?? null;
+}
+
 /** Device readiness used by the policy engine. Capability flags are self-reported hints. */
 export function deviceReadiness(device: DeviceRow | null): { pushable: boolean; alarmCapable: boolean } {
   if (!device || device.revoked_at) return { pushable: false, alarmCapable: false };
   const pushable = !!device.push_token && !device.push_token_invalid_at;
   const caps = device.capabilities ?? {};
-  const alarmCapable = pushable && (device.platform === 'ios' ? caps.alarmAuthorized === true : caps.exactAlarmPermitted === true);
+  const alarmPermitted = { ios: caps.alarmAuthorized === true, android: caps.exactAlarmPermitted === true, macos: false }[device.platform];
+  const alarmCapable = pushable && alarmPermitted;
   return { pushable, alarmCapable };
 }
 

@@ -4,7 +4,7 @@ import WakeMeCore
 
 /// Messages with an accepted friend (ADR 0003: messaging is not a grant; blocking ends it).
 /// Long-press a message to react, delete your own, or report theirs. Mirrors the Android
-/// ConversationScreen; refreshes every few seconds while open (push isn't set up on iOS yet).
+/// ConversationScreen; refreshes every few seconds while open, since a notification can be late or turned off.
 struct ConversationView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -52,7 +52,7 @@ struct ConversationView: View {
         .background(WMColor.surface)
         .navigationTitle(friendName)
         .appSwitcherCover()
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineTitle()
         .task { await poll() }
         .confirmationDialog("Report this message?", isPresented: Binding(get: { reporting != nil }, set: { if !$0 { reporting = nil } }), titleVisibility: .visible, presenting: reporting) { m in
             ForEach(Self.reportReasons, id: \.0) { reason in

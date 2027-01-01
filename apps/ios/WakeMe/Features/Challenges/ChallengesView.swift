@@ -37,7 +37,7 @@ struct ChallengesView: View {
     var body: some View {
         let ready = challenges.filter { $0.publishedRevisionId != nil }
         let drafts = challenges.filter { $0.publishedRevision == nil && $0.creatorId == app.me?.id }
-        List {
+        ScreenList {
             // The screen's action leads as a button; the templates below show what a challenge is.
             PrimaryButton(title: "Create a challenge", icon: .plus) { creating = true }
                 .bentoRow()
@@ -49,7 +49,10 @@ struct ChallengesView: View {
                                 Button { Task { await practise(c) } } label: {
                                     HStack(spacing: WMSpacing.sm) {
                                         IconChip(icon: .trophy, family: familyFor(c.id), size: 32)
-                                        Text(c.title).font(WMFont.cardTitle).foregroundStyle(WMColor.textPrimary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(c.title).font(WMFont.cardTitle).foregroundStyle(WMColor.textPrimary)
+                                            if c.circleId != nil { Text("Shared in a circle").font(WMFont.supporting).foregroundStyle(WMColor.textSecondary) }
+                                        }
                                     }
                                 }
                                     .buttonStyle(.borderless)
@@ -88,7 +91,7 @@ struct ChallengesView: View {
                                 let look = templateLook(j)
                                 BentoTile(title: t.title, icon: look.icon, family: look.family) { Task { await fromTemplate(t) } }
                                     .disabled(busy)
-                                    .accessibilityHint("Tries it on this phone. \(t.description)")
+                                    .accessibilityHint("Tries it on this \(Device.word). \(t.description)")
                             }
                         }
                         .bentoRow()
@@ -103,6 +106,7 @@ struct ChallengesView: View {
         .navigationTitle("Challenges")
         .refreshable { await load() }
         .task { await load() }
+        .onChange(of: AppRouter.shared.refreshes) { Task { await load() } }
         .sheet(isPresented: $creating, onDismiss: {
             // Open the try-out once the sheet has gone.
             if let next = pendingTryOut {
@@ -114,6 +118,7 @@ struct ChallengesView: View {
                 pendingTryOut = tryOutFor(detail, notes: notes)
                 creating = false
             }
+            .sheetSize()
         }
         .sheet(item: $editing, onDismiss: {
             if let next = pendingTryOut {
@@ -125,11 +130,12 @@ struct ChallengesView: View {
                 pendingTryOut = tryOutFor(detail)
                 editing = nil
             }
+            .sheetSize()
         }
-        .fullScreenCover(item: $practice) { run in
+        .cover(item: $practice) { run in
             ChallengeRunnerView(definition: run.definition, escapeLabel: "Close", onComplete: { _ in practice = nil }, onEscape: { practice = nil })
         }
-        .fullScreenCover(item: $tryOut) { t in
+        .cover(item: $tryOut) { t in
             TryOutView(tryOut: t) { publish in
                 tryOut = nil
                 Task { await finish(t, publish: publish) }
@@ -270,6 +276,9 @@ struct ChallengeCreatorView: View {
     @State private var mode = Mode.quiz
     @State private var title = ""
     @State private var questions = [Question()]
+    @State private var circles: [CircleDTO] = []
+    /// Nil: only you.
+    @State private var circleId: String?
     @State private var prompt = ""
     @State private var difficulty = "easy"
     @State private var working = false
@@ -322,7 +331,7 @@ struct ChallengeCreatorView: View {
                     }
                     if mode == .ai {
                         Section {
-                            TextField("Describe a challenge only your group would get", text: $prompt, axis: .vertical)
+                            HintField(hint: "Describe a challenge only your group would get", text: $prompt, axis: .vertical)
                                 .lineLimit(3...6)
                                 .onChange(of: prompt) { _, v in if v.count > 500 { prompt = String(v.prefix(500)) } }
                             Picker("Difficulty", selection: $difficulty) {
@@ -337,26 +346,36 @@ struct ChallengeCreatorView: View {
                     } else {
                         Section {
                             labelled("Title") {
-                                TextField("e.g. Thursday quiz", text: $title)
+                                HintField(hint: "e.g. Thursday quiz", text: $title)
                                     .accessibilityIdentifier("quizTitle")
                                     .onChange(of: title) { _, v in if v.count > 60 { title = String(v.prefix(60)) } }
+                            }
+                        }
+                        if editing == nil, !circles.isEmpty {
+                            Section {
+                                Picker("Who can use it", selection: $circleId) {
+                                    Text("Only me").tag(String?.none)
+                                    ForEach(circles) { Text($0.name).tag(String?.some($0.id)) }
+                                }
+                            } footer: {
+                                Text(circleId == nil ? "You can still add it to a wake-up a friend accepts." : "Everyone in this circle can read the questions and answers. Only you can edit or publish it.")
                             }
                         }
                     }
                     ForEach($questions) { $q in
                         Section(mode == .ai ? "Fact (optional)" : "Question") {
                             labelled("Question") {
-                                TextField("e.g. What do we call our Thursday dinner?", text: $q.question, axis: .vertical)
+                                HintField(hint: "e.g. What do we call our Thursday dinner?", text: $q.question, axis: .vertical)
                                     .accessibilityIdentifier("quizQuestion")
                                     .onChange(of: q.question) { _, v in if v.count > 200 { q.question = String(v.prefix(200)) } }
                             }
                             labelled("Right answer") {
-                                TextField("e.g. Chaos curry", text: $q.answer)
+                                HintField(hint: "e.g. Chaos curry", text: $q.answer)
                                     .accessibilityIdentifier("quizAnswer")
                                     .onChange(of: q.answer) { _, v in if v.count > 60 { q.answer = String(v.prefix(60)) } }
                             }
                             labelled("Wrong options (optional, comma separated)") {
-                                TextField("e.g. Brunch, Pasta night", text: $q.wrong)
+                                HintField(hint: "e.g. Brunch, Pasta night", text: $q.wrong)
                                     .accessibilityIdentifier("quizWrong")
                             }
                         }
@@ -373,7 +392,7 @@ struct ChallengeCreatorView: View {
             .scrollContentBackground(.hidden)
             .background(WMColor.surface)
             .navigationTitle(editing == nil ? "Create a challenge" : "Edit challenge")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -381,6 +400,7 @@ struct ChallengeCreatorView: View {
                 }
             }
             .onAppear(perform: fillFromEdit)
+            .task { if editing == nil { circles = (try? await app.api.circles()) ?? [] } }
             .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) { Button("OK") { message = nil } }
             .alert("You've used your AI creations for now", isPresented: $outOfCredits) {
                 Button("See Plus") { showPlus = true }
@@ -388,7 +408,7 @@ struct ChallengeCreatorView: View {
             } message: {
                 Text("Plus adds monthly AI credits. Writing a quiz yourself is free.")
             }
-            .sheet(isPresented: $showPlus) { PaywallView() }
+            .sheet(isPresented: $showPlus) { PaywallView().sheetSize() }
         }
     }
 
@@ -415,7 +435,7 @@ struct ChallengeCreatorView: View {
                 if let editing {
                     onCreated(try await app.api.reviseQuiz(editing.id, title: quizTitle, questions: filled, editing: editing.definition), nil)
                 } else {
-                    onCreated(try await app.api.createQuiz(title: quizTitle, questions: filled), nil)
+                    onCreated(try await app.api.createQuiz(title: quizTitle, questions: filled, circleId: circleId), nil)
                 }
             case .ai:
                 try await draftWithAI()

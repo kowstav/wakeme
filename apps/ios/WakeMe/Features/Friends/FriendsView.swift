@@ -13,7 +13,6 @@ struct FriendsView: View {
     @State private var message: String?
 
     @State private var nextAlarm: (fireAt: Date, label: String)?
-    @State private var pendingInvite: InvitePreviewDTO?
     @Environment(\.scenePhase) private var scenePhase
     /// The friend's row zooms into their page (system zoom transition; standard push with Reduce Motion).
     @Namespace private var friendZoom
@@ -21,7 +20,7 @@ struct FriendsView: View {
     var body: some View {
         // A white page with grey groups (rows take the card grey), a forest hero and petal tiles:
         // the Bloom home. It stays a List for pull to refresh, native rows and VoiceOver order.
-        List {
+        ScreenList {
             if app.offline { StatusPill(text: "Offline · showing nothing new. Your alarms still work.", tone: .warning, icon: .warning).bentoRow() }
             // Doc 03 §3: home shows the next alarm on this phone and, at most, one readiness issue.
             if let nextAlarm {
@@ -70,24 +69,18 @@ struct FriendsView: View {
         }
         .refreshable { await load() }
         .task { await load() }
+        .onChange(of: AppRouter.shared.refreshes) { Task { await load() } }
         .onChange(of: scenePhase) { _, phase in if phase == .active { nextAlarm = WakeAlarms.shared.nextMainAlarm() } }
-        .sheet(item: $invite) { inv in InviteSheet(invite: inv) }
+        .sheet(item: $invite) { inv in InviteSheet(invite: inv).sheetSize(height: 420) }
         .alert("Join with a code", isPresented: $joining) {
             // Any shape works: "s9p kr4 ezg", "S9PKR4EZG" or the whole invite link.
             TextField("Code or link", text: $code)
-                .textInputAutocapitalization(.characters).autocorrectionDisabled()
-            Button("Join") { if InviteInput(code) != nil { Task { await preview() } } }
-            Button("Cancel", role: .cancel) { code = "" }
-        }
-        .alert(inviteTitle, isPresented: Binding(get: { pendingInvite != nil }, set: { if !$0 { pendingInvite = nil } })) {
-            if let p = pendingInvite, !p.ownInvite, !p.alreadyConnected {
-                Button("Accept") { pendingInvite = nil; Task { await redeem() } }
-                Button("Not now", role: .cancel) { pendingInvite = nil }
-            } else {
-                Button("OK") { pendingInvite = nil; code = "" }
+                .field(.uppercase)
+            Button("Join") {
+                if let input = InviteInput(code) { AppRouter.shared.invite = input } else { message = "That doesn't look like an invite code or link." }
+                code = ""
             }
-        } message: {
-            Text(inviteMessage)
+            Button("Cancel", role: .cancel) { code = "" }
         }
         .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) { Button("OK") { message = nil } }
     }
@@ -116,63 +109,6 @@ struct FriendsView: View {
     private func createInvite() async {
         do { invite = try await app.api.createInvite() } catch { message = (error as? APIError)?.message ?? "Couldn't create an invite." }
     }
-
-    private var inviteTitle: String {
-        guard let p = pendingInvite else { return "" }
-        return p.kind == "circle" ? "\(p.inviter.displayName) invited you to \(p.circle?.name ?? "a circle")" : "\(p.inviter.displayName) wants to quack you"
-    }
-
-    private var inviteMessage: String {
-        guard let p = pendingInvite else { return "" }
-        if p.ownInvite { return "This is your own invite. Share it with a friend." }
-        if p.alreadyConnected { return "You're already connected." }
-        return p.kind == "circle" ? "" : "Next, you choose what they can do."
-    }
-
-    /// Doc 03 §5 step 4: say who invited you, and what accepting means, before anything happens.
-    private func preview() async {
-        do {
-            guard let input = InviteInput(code) else { message = "That code didn't work."; return }
-            pendingInvite = try await app.api.previewInvite(token: input.token, code: input.code)
-        } catch {
-            message = (error as? APIError)?.message ?? "That code didn't work."
-        }
-    }
-
-    private func redeem() async {
-        do {
-            guard let input = InviteInput(code) else { message = "That code didn't work."; return }
-            _ = try await app.api.redeemInvite(token: input.token, code: input.code)
-            code = ""
-            await load()
-        } catch {
-            message = (error as? APIError)?.message ?? "That code didn't work."
-        }
-    }
-}
-
-
-/// What someone typed or pasted to join, read generously (Postel's law): a 9-character code in any
-/// case, with or without spaces and dashes, or a whole invite link (its token is used).
-struct InviteInput: Equatable {
-    let token: String?
-    let code: String?
-
-    init?(_ raw: String) {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let range = text.range(of: "/i/") {
-            let token = text[range.upperBound...].prefix { !"?#/ ".contains($0) }
-            guard !token.isEmpty else { return nil }
-            self.token = String(token)
-            self.code = nil
-            return
-        }
-        let chars = text.uppercased().filter { $0.isLetter || $0.isNumber }
-        guard chars.count == 9 else { return nil }
-        let a = Array(chars)
-        self.token = nil
-        self.code = "\(String(a[0..<3]))-\(String(a[3..<6]))-\(String(a[6..<9]))"
-    }
 }
 
 /// The next alarm on this phone as the home's hero: lime time on forest, the day and label under
@@ -192,7 +128,7 @@ private struct NextAlarmHero: View {
         HeroCard {
             HStack(spacing: WMSpacing.xs) {
                 WMIconImage(.alarm, size: WMLayout.iconSizeSmall)
-                Text("Next alarm on this phone").font(WMFont.label)
+                Text("Next alarm on this \(Device.word)").font(WMFont.label)
             }
             .foregroundStyle(WMColor.onHeroSecondary)
             Text(parts.last ?? "")
@@ -205,7 +141,7 @@ private struct NextAlarmHero: View {
             if WakeAlarms.shared.authorization != .authorized {
                 StatusPill(text: "Alarm access is off, so it can't ring.", tone: .warning, icon: .warning)
                 PrimaryButton(title: "Open Settings", icon: .arrowUpRight) {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    Device.openSettings()
                 }
             }
         }
@@ -292,7 +228,7 @@ struct FriendDetailView: View {
                     permissionsCard(f)
                 }
                 .padding(.horizontal, WMLayout.screenMargin).padding(.vertical, WMSpacing.md).frame(maxWidth: WMLayout.readableWidth).frame(maxWidth: .infinity)
-                .sheet(isPresented: $suggesting) { RoutineEditorView(friend: f, onSaved: { await load() }) }
+                .sheet(isPresented: $suggesting) { RoutineEditorView(friend: f, onSaved: { await load() }).sheetSize() }
             } else {
                 ProgressView().padding()
             }
@@ -301,7 +237,7 @@ struct FriendDetailView: View {
         // Remove and block live in the More menu, away from everyday actions.
         .toolbar {
             if let f = friend {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { confirmRemove = true } label: { Label { Text("Remove \(f.user.displayName) as a friend") } icon: { WMIcon.close.image } }
                         Button(role: .destructive) { confirmBlock = true } label: { Label { Text("Block or report \(f.user.displayName)") } icon: { WMIcon.block.image } }
@@ -318,7 +254,7 @@ struct FriendDetailView: View {
         .sensoryFeedback(WMHaptic.sent, trigger: sentTick)
         .sensoryFeedback(WMHaptic.failed, trigger: failTick)
         .sheet(isPresented: $editing) {
-            if let f = friend { GrantEditorView(friend: f, onSaved: { await load() }) }
+            if let f = friend { GrantEditorView(friend: f, onSaved: { await load() }).sheetSize() }
         }
         .confirmationDialog("Block \(friend?.user.displayName ?? "this friend")?", isPresented: $confirmBlock, titleVisibility: .visible) {
             Button("Block and report", role: .destructive) { Task { await block(report: true) } }

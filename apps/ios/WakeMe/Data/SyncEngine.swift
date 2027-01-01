@@ -1,4 +1,3 @@
-import BackgroundTasks
 import Foundation
 import Observation
 import WakeMeAPI
@@ -10,18 +9,16 @@ extension WakeMeAPI {
     static let app = WakeMeAPI(client: APIClient(baseURL: AppConfig.apiBaseURL, tokens: Session.shared, signer: DeviceKey.shared))
 }
 
-/// Converges this phone with the server, as Android's SyncEngine does. The cursor feed is the
-/// source of truth (push is only a hint), so a phone that missed
-/// changes catches up when the app opens or iOS grants it background time. Applying a routine
-/// arms it with AlarmKit on the primary phone and reports exactly what AlarmKit accepted.
+/// Converges this device with the server, as Android's SyncEngine does. The cursor feed is the
+/// source of truth (push is only a hint), so a device that missed
+/// changes catches up when the app opens or the system grants it background time. Applying a routine
+/// arms it on the primary phone and reports exactly what AlarmKit accepted; a Mac arms its own
+/// copy only if chosen, and reports nothing (ADR 0023).
 /// Everything that installs or tops up alarms runs here, one operation at a time.
 @MainActor
 @Observable
 final class SyncEngine {
     static let shared = SyncEngine()
-    /// Also listed in Info.plist (BGTaskSchedulerPermittedIdentifiers).
-    nonisolated static let refreshTaskId = "app.wakeme.ios.sync"
-
     /// Changes when routines on this phone changed, for the Routines screen to reload.
     private(set) var routinesRevision = 0
 
@@ -29,22 +26,49 @@ final class SyncEngine {
     private let cursorKey = "sync.cursor"
     /// Set when a receipt couldn't be sent: the next sync re-checks every routine.
     private let reconcileKey = "sync.reconcile"
+    /// Whether routines rang here when they were last checked. Compared with this, not with the
+    /// profile in memory: a screen may have refreshed that before the feed says it changed.
+    private let ringsKey = "sync.ringsHere"
     @ObservationIgnored private var tail: Task<Void, Never>?
+    /// Recordings are checked once per launch, when the feed says so, and until every one is here.
+    @ObservationIgnored private var soundsDue = true
     /// Bumped at sign-out: work that started before it must not leave anything armed.
     @ObservationIgnored private var epoch = 0
 
     /// Pulls changes since the last cursor (or re-fetches everything on first run or reset).
     func sync(_ app: AppModel) async {
         await serially { await self.run(app) }
+        // Outside the queue: a slow download must not hold up setting alarms.
+        if soundsDue, app.me != nil { await soundsMayHaveChanged(api: app.api) }
+    }
+
+    /// Fetches approved recordings and drops removed ones, then sets the alarms that use them again.
+    func soundsMayHaveChanged(api: WakeMeAPI) async {
+        let epoch = self.epoch
+        soundsDue = false
+        let (changed, complete) = await SoundLibrary.shared.refresh(api: api)
+        guard epoch == self.epoch else { return }
+        if !complete { soundsDue = true }
+        guard !changed.isEmpty else { return }
+        await serially { await WakeAlarms.shared.rearm(soundIds: changed) }
     }
 
     /// Re-checks the given routines against this phone, as the Routines screen lists them;
     /// routines it doesn't list stop ringing here. Returns true when a receipt was sent.
     func reconcile(_ mine: [PlanDTO], app: AppModel) async -> Bool {
         await serially {
-            let primary = await app.isPrimaryPhone()
+            let primary = await app.ringsRoutinesHere()
             return await self.reconcileAll(mine, primary: primary, api: app.api)
         }
+    }
+
+    /// Whether routines ring on this device changed (a Mac's own setting): check them all again.
+    /// False when the server couldn't be reached; it stays due.
+    @discardableResult
+    func recheckAll(_ app: AppModel) async -> Bool {
+        defaults.set(true, forKey: reconcileKey)
+        await sync(app)
+        return !defaults.bool(forKey: reconcileKey)
     }
 
     /// Local top-up of every armed routine, then reports; for alarm intents and background time.
@@ -55,26 +79,14 @@ final class SyncEngine {
         }
     }
 
-    /// Background app refresh: whatever iOS allows, never used as an alarm clock.
-    func backgroundRefresh(_ app: AppModel) async {
-        Self.scheduleRefresh()
-        await app.prepareForBackgroundWork()
-        await sync(app)
-    }
-
     /// Sign-out, before alarms are cancelled: forget the cursor so another account starts from
     /// a full fetch, and stop work already in flight from arming anything.
     func reset() {
         epoch += 1
+        soundsDue = true
         defaults.removeObject(forKey: cursorKey)
         defaults.removeObject(forKey: reconcileKey)
-    }
-
-    /// Asks iOS for background time in about an hour; iOS decides when, if at all.
-    nonisolated static func scheduleRefresh() {
-        let request = BGAppRefreshTaskRequest(identifier: refreshTaskId)
-        request.earliestBeginDate = Date().addingTimeInterval(60 * 60)
-        try? BGTaskScheduler.shared.submit(request)
+        defaults.removeObject(forKey: ringsKey)
     }
 
     // MARK: - running one operation at a time
@@ -89,7 +101,17 @@ final class SyncEngine {
         return await task.value
     }
 
+    /// A Mac whose person turned ringing off goes quiet at once, also with no network.
+    func silenceIfNotRinging(_ app: AppModel) async {
+        #if os(macOS)
+        guard app.me != nil, !(await app.ringsRoutinesHere()) else { return }
+        for id in WakeAlarms.shared.installedPlanIds() where !isLocalPlan(id) { WakeAlarms.shared.cancel(planId: id) }
+        #endif
+    }
+
     private func run(_ app: AppModel) async {
+        let started = epoch
+        await silenceIfNotRinging(app)
         // Local first: routines stay armed over the window even when the server can't be reached.
         await topUpAll(api: app.api)
         guard await Session.shared.isSignedIn, app.me != nil else { return }
@@ -109,11 +131,14 @@ final class SyncEngine {
                 }
                 for change in page.changes {
                     if try await apply(change, app: app) { changed = true }
+                    // Signed out meanwhile: this account's position must not become the next one's.
+                    guard epoch == started else { return }
                 }
                 next = page.cursor
                 defaults.set(next, forKey: cursorKey)
                 if !page.hasMore { break }
             }
+            if try await followRinging(app, since: started) { changed = true }
             if changed { routinesRevision += 1 }
         } catch {
             // Offline or the server is unavailable: armed alarms keep ringing; the next sync retries.
@@ -122,15 +147,33 @@ final class SyncEngine {
 
     /// First sync, a reset, or a receipt that didn't arrive: every routine from its list.
     private func bootstrap(_ app: AppModel) async throws {
+        let started = epoch
         let head = try await app.api.sync(cursor: nil).cursor
         await app.refreshMe()
         await GrantStore.shared.refresh(api: app.api)
+        soundsDue = true
         let mine = try await app.api.plans().mine
+        let primary = await app.ringsRoutinesHere()
+        guard epoch == started else { return }
         defaults.set(false, forKey: reconcileKey)
-        let primary = await app.isPrimaryPhone()
         _ = await reconcileAll(mine, primary: primary, api: app.api)
+        guard epoch == started else { return }
+        defaults.set(primary, forKey: ringsKey)
         defaults.set(head, forKey: cursorKey)
         routinesRevision += 1
+    }
+
+    /// The phone that rings changed, or this Mac's choice: move the alarms so exactly the right
+    /// devices ring (ADR 0007, 0023). Stays due until it has worked.
+    private func followRinging(_ app: AppModel, since started: Int) async throws -> Bool {
+        let rings = await app.ringsRoutinesHere()
+        guard rings != defaults.object(forKey: ringsKey) as? Bool else { return false }
+        let mine = try await app.api.plans().mine
+        guard epoch == started else { return false }
+        _ = await reconcileAll(mine, primary: rings, api: app.api)
+        guard epoch == started else { return false }
+        defaults.set(rings, forKey: ringsKey)
+        return true
     }
 
     /// Returns true when routines on this phone may have changed.
@@ -138,17 +181,18 @@ final class SyncEngine {
         switch change.entity {
         case "me":
             guard let me = change.me else { return false }
-            let wasPrimary = await app.isPrimaryPhone()
             app.updateMe(me)
-            // The primary phone changed: move the alarms so exactly one phone rings (ADR 0007).
-            let primary = await app.isPrimaryPhone()
-            guard primary != wasPrimary else { return false }
-            let mine = try await app.api.plans().mine
-            _ = await reconcileAll(mine, primary: primary, api: app.api)
-            return true
+            return false // followRinging looks at what it means for alarms
+        case "device":
+            // Signed out from another device. Registering says so for certain, and signs out here.
+            if change.op == "delete", change.id == (await DeviceKey.shared.deviceId()) { await app.registerDevice() }
+            return false
         case "grant":
             // Requests are re-validated against this cache; refresh it whenever a grant changes.
             await GrantStore.shared.refresh(api: app.api)
+            return false
+        case "media", "sound_library":
+            soundsDue = true
             return false
         case "alarm_plan":
             guard let me = app.me else { return false }
@@ -158,7 +202,7 @@ final class SyncEngine {
                 return true
             }
             guard plan.owner.id == me.id else { return false }
-            let primary = await app.isPrimaryPhone()
+            let primary = await app.ringsRoutinesHere()
             _ = await apply(plan, primary: primary, api: app.api)
             return true
         default:
@@ -235,6 +279,7 @@ final class SyncEngine {
             if isLocalPlan(planId) { continue } // guest wake-ups have no server copy to report to
             _ = await report(planId, version: armed.routine.version, errorCode: armed.errorCode, api: api)
         }
+        WakeAlarms.shared.publishUpcoming()
     }
 
     /// Signed out while AlarmKit was busy: remove what this routine has armed.
@@ -252,6 +297,11 @@ final class SyncEngine {
     }
 
     private func send(_ planId: String, _ receipt: WakeMeAPI.InstallationReceipt, api: WakeMeAPI) async -> Bool {
+        #if os(macOS)
+        // A receipt says "a phone's system accepted this alarm". A Mac can't promise that (it may be
+        // asleep), so friends never see its copy as ready (ADR 0023).
+        return false
+        #else
         do {
             try await api.reportInstallation(planId: planId, receipt)
             return true
@@ -261,5 +311,6 @@ final class SyncEngine {
             defaults.set(true, forKey: reconcileKey) // try again from the full list on the next sync
             return false
         }
+        #endif
     }
 }

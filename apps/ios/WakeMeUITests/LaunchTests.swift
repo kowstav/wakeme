@@ -235,7 +235,7 @@ final class LaunchTests: XCTestCase {
         shot(app, "10b-focus")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let delete = app.buttons["Delete account"]
-        for _ in 0..<4 where !delete.isHittable { app.swipeUp() }
+        for _ in 0..<8 where !delete.isHittable { app.swipeUp() }
         try must(delete.exists, "account deletion is in the app (App Store 5.1.1(v))")
         try must(app.buttons["Export my data"].exists, "step failed")
         shot(app, "11-you-data")
@@ -387,7 +387,7 @@ final class LaunchTests: XCTestCase {
         // Safety is a tile near the top of You, and the account steps above left You scrolled to
         // its end (Delete account): scroll back up to it.
         let safety = app.buttons["Safety check-ins and location"]
-        for _ in 0..<4 where !safety.isHittable { app.swipeDown() }
+        for _ in 0..<8 where !safety.isHittable { app.swipeDown() }
         safety.tap()
         try must(app.staticTexts["SOS from Alex"].waitForExistence(timeout: 20), "Sam sees Alex's SOS")
         try must(app.staticTexts["Check-in only · no location shared"].exists, "no location is shown as none, not as live")

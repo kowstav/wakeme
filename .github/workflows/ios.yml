@@ -3,13 +3,13 @@
 # Simulator results are not device evidence: AlarmKit, audio routes and
 # lock-screen behaviour need physical iPhones (doc 04 Stage 0).
 # macOS minutes are billed at 10x on private repositories: runs are limited
-# to iOS changes on pull requests/the working branch, or started by hand.
+# to iOS and Mac changes on pull requests to main, pushes to main, or started by hand.
 name: ios
 
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main-o7h6l5]
+    branches: [main]
     paths:
       - apps/ios/**
       - packages/policy-fixtures/**
@@ -17,7 +17,7 @@ on:
       - scripts/ci/**
       - services/api/src/entrypoints/dev.ts
   push:
-    branches: [main-o7h6l5]
+    branches: [main]
     paths:
       - apps/ios/**
       - packages/policy-fixtures/**
@@ -141,4 +141,54 @@ jobs:
           path: |
             ${{ runner.temp }}/evidence
             ${{ runner.temp }}/xcodebuild.log
+            ${{ runner.temp }}/dev-backend.log
+
+  mac:
+    name: Mac app (build, alarm clock tests, screens against the dev backend)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Toolchain
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XCODE" ] && sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          brew install xcodegen
+      - name: The Release guard refuses unsafe configurations
+        run: apps/ios/tools/check-release-config.test.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.19.0
+      - name: Start the local dev backend
+        run: |
+          npm ci --no-audit --no-fund
+          (cd services/api && nohup npm run dev > "$RUNNER_TEMP/dev-backend.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/healthz > /dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8787/healthz || { tail -n 40 "$RUNNER_TEMP/dev-backend.log"; exit 1; }
+      - name: Build and test
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project WakeMe.xcodeproj -scheme WakeMeMac -destination 'platform=macOS' \
+            -resultBundlePath "$RUNNER_TEMP/WakeMeMac.xcresult" test 2>&1 | tee "$RUNNER_TEMP/mac-xcodebuild.log" | grep -E "error:|Test Case|Executed|\*\*"
+      - name: Release configuration compiles (universal, unsigned, with stand-in addresses)
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          xcodebuild -project WakeMe.xcodeproj -scheme WakeMeMac -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/release" CODE_SIGNING_ALLOWED=NO WAKEME_API_BASE_URL=https://api.example.com \
+            WAKEME_SUPABASE_URL=https://auth.example.com WAKEME_SUPABASE_ANON_KEY=sb_publishable_ci build 2>&1 | grep -E "error:|\*\*"
+          lipo -info "$RUNNER_TEMP/release/Build/Products/Release/Wake Me.app/Contents/MacOS/Wake Me" | grep "x86_64 arm64"
+      - name: Screens
+        if: always()
+        run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/WakeMeMac.xcresult" --output-path "$RUNNER_TEMP/mac-screens" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mac-evidence
+          path: |
+            ${{ runner.temp }}/mac-screens
+            ${{ runner.temp }}/mac-xcodebuild.log
             ${{ runner.temp }}/dev-backend.log

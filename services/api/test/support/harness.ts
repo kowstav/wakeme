@@ -12,7 +12,7 @@ import { buildApp } from '../../src/http/app.ts';
 import { canonicalDeviceRequest } from '../../src/http/device-auth.ts';
 import { silentLogger } from '../../src/lib/log.ts';
 import { allRoutes } from '../../src/modules/index.ts';
-import { RecordingPushGateway } from '../../src/push/gateway.ts';
+import { RecordingPushGateway, pushProviderFor, type DevicePlatform } from '../../src/push/gateway.ts';
 import { MemoryStorage } from '../../src/storage/s3.ts';
 import { ScriptedChallengeAuthor } from '../../src/ai/author.ts';
 import { FakeRevenueCat } from '../../src/modules/billing/revenuecat.ts';
@@ -53,8 +53,8 @@ export interface Harness {
   setNow(iso: string | Date): void;
   advance(seconds: number): void;
   mintToken(sub: string, opts?: { authAgeSeconds?: number; extra?: Record<string, unknown> }): Promise<string>;
-  createUser(name: string, opts?: { timeZone?: string; platform?: 'ios' | 'android'; alarmCapable?: boolean }): Promise<TestUser>;
-  addDevice(user: TestUser, opts?: { platform?: 'ios' | 'android'; makePrimary?: boolean; alarmCapable?: boolean }): Promise<TestDevice>;
+  createUser(name: string, opts?: { timeZone?: string; platform?: DevicePlatform; alarmCapable?: boolean }): Promise<TestUser>;
+  addDevice(user: TestUser, opts?: { platform?: DevicePlatform; makePrimary?: boolean; alarmCapable?: boolean }): Promise<TestDevice>;
   req(method: string, url: string, opts?: { user?: TestUser; token?: string; body?: unknown; headers?: Record<string, string> }): Promise<{ status: number; body: any; headers: Record<string, unknown> }>;
   signed(method: string, url: string, user: TestUser, body?: unknown, opts?: { device?: TestDevice; timestamp?: number; tamper?: boolean }): Promise<{ status: number; body: any; headers: Record<string, unknown> }>;
   befriend(a: TestUser, b: TestUser): Promise<string>;
@@ -186,18 +186,19 @@ export async function createHarness(opts: { config?: Partial<Config> } = {}): Pr
     const publicKeyB64 = pub.export({ type: 'spki', format: 'der' }).toString('base64');
     const installId = `inst_${randomUUID().replace(/-/g, '')}`;
     const platform = o.platform ?? 'ios';
-    const pushToken = platform === 'ios' ? createHash('sha256').update(installId).digest('hex') : `fcm-${installId}-token`;
+    const provider = pushProviderFor(platform);
+    const pushToken = provider === 'apns' ? createHash('sha256').update(installId).digest('hex') : `fcm-${installId}-token`;
     const alarm = o.alarmCapable ?? true;
     const r = await req('POST', '/v1/devices', {
       user,
       body: {
         installId,
         platform,
-        osVersion: platform === 'ios' ? '27.0.1' : '17',
+        osVersion: { ios: '27.0.1', android: '17', macos: '27.0' }[platform],
         appBuild: '1',
         publicKey: publicKeyB64,
-        push: { provider: platform === 'ios' ? 'apns' : 'fcm', token: pushToken, ...(platform === 'ios' ? { environment: 'sandbox' } : {}) },
-        capabilities: platform === 'ios' ? { notificationsAuthorized: true, alarmAuthorized: alarm } : { notificationsAuthorized: true, exactAlarmPermitted: alarm },
+        push: { provider, token: pushToken, ...(provider === 'apns' ? { environment: 'sandbox' } : {}) },
+        capabilities: platform === 'macos' ? { notificationsAuthorized: true } : platform === 'ios' ? { notificationsAuthorized: true, alarmAuthorized: alarm } : { notificationsAuthorized: true, exactAlarmPermitted: alarm },
         ...(o.makePrimary !== undefined ? { makePrimary: o.makePrimary } : {}),
       },
     });

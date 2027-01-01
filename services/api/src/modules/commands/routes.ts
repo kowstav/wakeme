@@ -16,7 +16,7 @@ import { AppError, DENY_MESSAGES, forbidden, notFound, unprocessable } from '../
 import { IdParams, Instant, Nullable, Obj, Uuid, route, type RouteDef } from '../../http/route.ts';
 import type { Queryable } from '../../db/db.ts';
 import { sha256Hex } from '../../lib/crypto.ts';
-import { appendSync, deviceReadiness, enqueue, isActive, primaryDevice, recipientSettings, userById } from '../identity/repo.ts';
+import { appendSync, commandDevice, deviceReadiness, enqueue, isActive, recipientSettings, userById } from '../identity/repo.ts';
 import { liveGrant, toSnapshot } from '../grants/repo.ts';
 import { friendshipBetween } from '../relationships/repo.ts';
 import { assignableRevision, challengeRef } from '../challenges/repo.ts';
@@ -168,7 +168,7 @@ export const commandRoutes: RouteDef[] = [
         const friendship = target ? await friendshipBetween(q, user.id, target.id) : null;
         if (!target || !friendship) throw new AppError(404, 'not_found', DENY_MESSAGES['not_found']!);
         const grant = await liveGrant(q, target.id, user.id, true);
-        const devRow = await primaryDevice(q, target);
+        const devRow = await commandDevice(q, target);
 
         let request: CommandRequest;
         switch (cap) {

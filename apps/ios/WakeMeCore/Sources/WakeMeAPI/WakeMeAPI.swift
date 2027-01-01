@@ -49,6 +49,10 @@ public struct WakeMeAPI: Sendable {
     public func exportAccount() async throws -> Data { try await client.getData("/v1/account/export") }
 
     public func devices() async throws -> [DeviceDTO] { try await client.get("/v1/devices", as: DevicesDTO.self).devices }
+    /// Moves wake alarms to this phone (ADR 0007). The server refuses a Mac.
+    public func makePrimary(deviceId: String) async throws -> DeviceDTO { try await client.post("/v1/devices/\(deviceId)/primary", body: Optional<Empty>.none) }
+    /// Signs a device out: it can't send requests or report anything any more.
+    public func revokeDevice(_ id: String) async throws { let _: OkDTO = try await client.delete("/v1/devices/\(id)") }
 
     public struct DeviceCapabilities: Encodable, Sendable {
         public var notificationsAuthorized: Bool?
@@ -78,7 +82,7 @@ public struct WakeMeAPI: Sendable {
 
     struct RegisterDevice: Encodable {
         let installId: String
-        let platform = "ios"
+        let platform: String
         let osVersion: String
         let appBuild: String
         let publicKey: String
@@ -87,9 +91,16 @@ public struct WakeMeAPI: Sendable {
         let makePrimary: Bool?
     }
 
+    /// The platform this build registers as. A Mac joins as a companion: it is never the phone that rings (ADR 0023).
+    #if os(macOS)
+    public static let platform = "macos"
+    #else
+    public static let platform = "ios"
+    #endif
+
     /// Registers (or refreshes) this installation with its hardware-backed public key.
-    public func registerDevice(installId: String, osVersion: String, appBuild: String, publicKeySPKIBase64: String, push: DevicePush?, capabilities: DeviceCapabilities, makePrimary: Bool) async throws -> DeviceDTO {
-        try await client.post("/v1/devices", body: RegisterDevice(installId: installId, osVersion: osVersion, appBuild: appBuild, publicKey: publicKeySPKIBase64, push: push, capabilities: capabilities, makePrimary: makePrimary ? true : nil), idempotent: true)
+    public func registerDevice(platform: String = WakeMeAPI.platform, installId: String, osVersion: String, appBuild: String, publicKeySPKIBase64: String, push: DevicePush?, capabilities: DeviceCapabilities, makePrimary: Bool) async throws -> DeviceDTO {
+        try await client.post("/v1/devices", body: RegisterDevice(installId: installId, platform: platform, osVersion: osVersion, appBuild: appBuild, publicKey: publicKeySPKIBase64, push: push, capabilities: capabilities, makePrimary: makePrimary ? true : nil), idempotent: true)
     }
 
     struct CapabilitiesPatch: Encodable { let capabilities: DeviceCapabilities }
@@ -110,8 +121,6 @@ public struct WakeMeAPI: Sendable {
     public func postCommandReceipt(_ commandId: String, kind: String, reason: String? = nil, at clientTime: Date = Date()) async throws -> CommandDTO {
         try await client.post("/v1/commands/\(commandId)/receipts", body: CommandReceipt(kind: kind, reason: reason, clientTime: Instant.format(clientTime)), signed: true)
     }
-
-    public func makePrimary(deviceId: String) async throws -> DeviceDTO { try await client.post("/v1/devices/\(deviceId)/primary", body: Optional<Empty>.none) }
 
     // MARK: friends
     public func friends() async throws -> [FriendDTO] { try await client.get("/v1/friends", as: FriendsDTO.self).friends }
@@ -261,8 +270,10 @@ public struct WakeMeAPI: Sendable {
     // MARK: messages
     public func messages(_ conversationId: String) async throws -> [MessageDTO] { try await client.get("/v1/conversations/\(conversationId)/messages", as: MessagesDTO.self).messages }
     struct NewMessage: Encodable { let body: String; let clientId: String }
-    public func sendMessage(_ conversationId: String, text: String) async throws -> MessageDTO {
-        try await client.post("/v1/conversations/\(conversationId)/messages", body: NewMessage(body: text, clientId: "c_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")), idempotent: true)
+    public static func messageClientId() -> String { "c_" + UUID().uuidString.replacingOccurrences(of: "-", with: "") }
+    /// The same `clientId` again is the same message: a retry after a lost answer doesn't send it twice.
+    public func sendMessage(_ conversationId: String, text: String, clientId: String = WakeMeAPI.messageClientId()) async throws -> MessageDTO {
+        try await client.post("/v1/conversations/\(conversationId)/messages", body: NewMessage(body: text, clientId: clientId), idempotent: true)
     }
 
     public func markRead(_ conversationId: String) async throws { let _: OkDTO = try await client.post("/v1/conversations/\(conversationId)/read", body: Optional<Empty>.none) }
@@ -334,6 +345,7 @@ public struct WakeMeAPI: Sendable {
     public struct ChallengeSummary: Codable, Equatable, Sendable, Identifiable {
         public var id: String
         public var creatorId: String?
+        public var circleId: String?
         public var title: String
         public var publishedRevision: Int?
         public var revisions: [ChallengeRevisionRef]
@@ -435,10 +447,11 @@ public struct WakeMeAPI: Sendable {
             }
         }
     }
-    struct NewChallenge: Encodable { let body: QuizBody }
+    struct NewChallenge: Encodable { var circleId: String? = nil; let body: QuizBody }
     /// Not retried automatically: a lost response must not make a second draft.
-    public func createQuiz(title: String, questions: [QuizQuestion]) async throws -> ChallengeDetail {
-        try await client.post("/v1/challenges", body: NewChallenge(body: QuizBody(title: title, questions: questions)))
+    /// With a circle, everyone in it can read and use it; only you can change it.
+    public func createQuiz(title: String, questions: [QuizQuestion], circleId: String? = nil) async throws -> ChallengeDetail {
+        try await client.post("/v1/challenges", body: NewChallenge(circleId: circleId, body: QuizBody(title: title, questions: questions)))
     }
     /// An edit is a new draft revision of your own challenge; published revisions never change.
     /// Not retried automatically: a lost response must not make a second draft.

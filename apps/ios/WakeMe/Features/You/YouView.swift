@@ -9,6 +9,7 @@ struct YouView: View {
     @Environment(AppModel.self) private var app
     @State private var showSafety = false
     @State private var showFocus = false
+    @State private var showSounds = false
     @State private var showReady = false
     @State private var confirmSignOut = false
     @State private var confirmDelete = false
@@ -19,7 +20,7 @@ struct YouView: View {
     @State private var message: String?
 
     var body: some View {
-        List {
+        ScreenList {
             if let me = app.me {
                 HeroCard {
                 HStack(spacing: WMSpacing.md) {
@@ -42,7 +43,7 @@ struct YouView: View {
                 }
                 .bentoRow()
                 BentoRow {
-                    BentoTile(title: "Make this phone ready", icon: .phone, family: WMPalette.lime, supporting: "Alarm access and sound") { showReady = true }
+                    BentoTile(title: "Make this \(Device.word) ready", icon: Device.icon, family: WMPalette.lime, supporting: Device.word == "Mac" ? "Alarms and sound" : "Alarm access and sound") { showReady = true }
                     BentoTile(title: me.billing.plan == "plus" ? "Manage Plus" : "Wake Me Plus", icon: .sparkle, family: WMPalette.gold, supporting: me.billing.plan == "plus" ? "Your subscription" : "See what's included") { showPlus = true }
                 }
                 .bentoRow()
@@ -65,6 +66,13 @@ struct YouView: View {
                             }
                         }
                     }
+                    Section("Sounds") {
+                        NavigationLink { VoiceSoundsView() } label: {
+                            Label { Text("Voice sounds") } icon: { IconChip(icon: .mic, family: WMPalette.orchid, size: 32) }
+                        }
+                        .frame(minHeight: WMSize.minTouchTarget)
+                    }
+                    DevicesSection()
                     Section("Subscription") {
                         Text("AI credits: \(me.billing.credits.available) available").foregroundStyle(WMColor.textPrimary)
                         Text("Routines \(me.limits.activeRoutines.used)/\(me.limits.activeRoutines.max) · Custom sounds \(me.limits.customSounds.used)/\(me.limits.customSounds.max)")
@@ -94,22 +102,29 @@ struct YouView: View {
         .navigationTitle("You")
         .navigationDestination(isPresented: $showSafety) { SafetyView() }
         .navigationDestination(isPresented: $showFocus) { FocusView() }
+        .navigationDestination(isPresented: $showSounds) { VoiceSoundsView() }
         .navigationDestination(isPresented: $showReady) { ReadyView() }
         .task { await app.refreshMe() }
-        .sheet(isPresented: $showPlus) { PaywallView() }
+        .onChange(of: AppRouter.shared.showSafety, initial: true) { _, show in
+            if show { AppRouter.shared.showSafety = false; showSafety = true }
+        }
+        .onChange(of: AppRouter.shared.showSounds, initial: true) { _, show in
+            if show { AppRouter.shared.showSounds = false; showSounds = true }
+        }
+        .sheet(isPresented: $showPlus) { PaywallView().sheetSize() }
         .confirmationDialog("Sign out?", isPresented: $confirmSignOut) {
             Button("Sign out", role: .destructive) { Task { await app.signOut() } }
         } message: {
-            Text("Alarms installed on this phone are removed when you sign out.")
+            Text("Alarms installed on this \(Device.word) are removed when you sign out.")
         }
         .alert("Delete your account?", isPresented: $confirmDelete) {
             Button("Delete account", role: .destructive) { Task { await delete() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your account is deactivated now and permanently deleted after 7 days. Every permission you gave friends is revoked straight away, and alarms on this phone are removed. You can change your mind by signing in within 7 days. Cancel a subscription separately in the App Store.")
+            Text("Your account is deactivated now and permanently deleted after 7 days. Every permission you gave friends is revoked straight away, and alarms on this \(Device.word) are removed. You can change your mind by signing in within 7 days. Cancel a subscription separately in the App Store.")
         }
         .sheet(isPresented: $reauth) {
-            ConfirmIdentityView { Task { await delete() } }
+            ConfirmIdentityView { Task { await delete() } }.sheetSize(height: 420)
         }
         .fileExporter(isPresented: Binding(get: { exportFile != nil }, set: { if !$0 { exportFile = nil } }), document: exportFile, contentType: .json, defaultFilename: "wakeme-export.json") { result in
             if case .failure = result { message = "The file wasn't saved." }
@@ -179,13 +194,13 @@ struct ConfirmIdentityView: View {
                         .foregroundStyle(WMColor.textSecondary)
                     if AppConfig.supabaseConfigured {
                         TextField("Email", text: $email)
-                            .textContentType(.emailAddress).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .field(.email)
                             .padding(WMSpacing.sm).background(WMColor.surfaceSunken, in: RoundedRectangle(cornerRadius: WMRadius.sm))
                         if !sent {
                             SecondaryButton(title: working ? "Sending…" : "Send code") { Task { await send() } }.disabled(!email.contains("@") || working)
                         } else {
                             TextField("Code from the email", text: $code)
-                                .textContentType(.oneTimeCode).keyboardType(.numberPad)
+                                .field(.oneTimeCode)
                                 .padding(WMSpacing.sm).background(WMColor.surfaceSunken, in: RoundedRectangle(cornerRadius: WMRadius.sm))
                             PrimaryButton(title: "Confirm") { Task { await verify() } }.disabled(code.count < 6 || working)
                         }
@@ -199,7 +214,7 @@ struct ConfirmIdentityView: View {
             }
             .background(WMColor.surface)
             .navigationTitle("Confirm it's you")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) { Button("OK") { message = nil } }
         }

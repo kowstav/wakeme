@@ -1,0 +1,10 @@
+// Values every build shares. Nothing here is a secret: these are the publishable client keys and
+// addresses that ship inside the app. Your own values go in Config/Secrets.xcconfig (not committed)
+// or on the xcodebuild command line, e.g. xcodebuild WAKEME_API_BASE_URL=https://api.example ...
+// In an xcconfig, "//" starts a comment: write https:/$()/api.example
+WAKEME_API_BASE_URL =
+WAKEME_SUPABASE_URL =
+WAKEME_SUPABASE_ANON_KEY =
+WAKEME_REVENUECAT_IOS_KEY =
+// The host of invite links (https://<host>/i/<token>), also the associated domain.
+WAKEME_INVITE_HOST = wakeme.app

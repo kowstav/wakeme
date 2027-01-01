@@ -48,8 +48,8 @@ final class DevBackendTests: XCTestCase {
         _ = try await api.createAccount(name: "Sam", timeZone: "UTC", locale: "en-US")
         let head = try await api.sync(cursor: nil).cursor
         let device = try await api.registerDevice(
-            installId: "i_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
-            osVersion: "26.0", appBuild: "1",
+            platform: "ios", // this test plays a phone, on a Mac
+            installId: "i_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(), osVersion: "26.0", appBuild: "1",
             publicKeySPKIBase64: signer.key.publicKey.derRepresentation.base64EncodedString(),
             push: nil,
             capabilities: .init(notificationsAuthorized: false, alarmAuthorized: true),
@@ -91,6 +91,10 @@ final class DevBackendTests: XCTestCase {
         _ = try await api.createAccount(name: "Sam", timeZone: "UTC", locale: "en-US")
 
         // The server validates the definition strictly; this is the body the iPhone quiz builder sends.
+        let circle = try await api.createCircle(name: "Thursday dinner")
+        let shared = try await api.createQuiz(title: "Our words", questions: [.init(question: "Dinner?", answer: "Curry", wrongOptions: ["Brunch"])], circleId: circle.id)
+        let inCircle = try await api.challenges().first { $0.id == shared.id }
+        XCTAssertEqual(inCircle?.circleId, circle.id, "shared in the circle")
         let draft = try await api.createQuiz(title: "Morning warm-up", questions: [
             .init(question: "What do we call our Thursday dinner?", answer: "Chaos curry", wrongOptions: ["Brunch"]),
             .init(question: "Which café is headquarters?", answer: "Lark"),
@@ -137,8 +141,8 @@ final class DevBackendTests: XCTestCase {
         _ = try await sam.createAccount(name: "Sam", timeZone: "UTC", locale: "en-US")
         let alexMe = try await alex.createAccount(name: "Alex", timeZone: "UTC", locale: "en-US")
         let device = try await sam.registerDevice(
-            installId: "i_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
-            osVersion: "26.0", appBuild: "1",
+            platform: "ios", // this test plays a phone, on a Mac
+            installId: "i_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(), osVersion: "26.0", appBuild: "1",
             publicKeySPKIBase64: signer.key.publicKey.derRepresentation.base64EncodedString(),
             push: nil, capabilities: .init(notificationsAuthorized: false, alarmAuthorized: true), makePrimary: true
         )

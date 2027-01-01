@@ -2,43 +2,13 @@ import SwiftUI
 import WakeMeAPI
 import WakeMeCore
 
-@main
-struct WakeMeApp: App {
-    @UIApplicationDelegateAdaptor(PushCenter.self) private var pushCenter
-    @State private var app = AppModel()
-    @Environment(\.scenePhase) private var scenePhase
-
-    init() {
-        #if DEBUG
-        // UI tests start from a clean install state.
-        if ProcessInfo.processInfo.arguments.contains("-uiTestReset") {
-            for key in ["auth.refresh", "auth.subject", "device.id"] { Keychain.delete(key) }
-            if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
-        }
-        #endif
-    }
-
-    var body: some Scene {
-        let model = app
-        WindowGroup {
-            RootView()
-                .environment(app)
-                .font(WMFont.body)
-                .tint(WMColor.accentText)
-                .task { await app.start() }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            // Catch up on changes from elsewhere and top up the armed window.
-            case .active where model.gate == .main: Task { await SyncEngine.shared.sync(model) }
-            case .background: SyncEngine.scheduleRefresh()
-            default: break
-            }
-        }
-        .backgroundTask(.appRefresh(SyncEngine.refreshTaskId)) {
-            await SyncEngine.shared.backgroundRefresh(model)
-        }
-    }
+/// UI tests start from a clean install state.
+func resetForUITests() {
+    #if DEBUG
+    guard ProcessInfo.processInfo.arguments.contains("-uiTestReset") else { return }
+    for key in ["auth.refresh", "auth.subject", "device.id"] { Keychain.delete(key) }
+    if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+    #endif
 }
 
 /// Routes by gate. Mirrors the Android WakeMeRoot.
@@ -61,9 +31,19 @@ struct RootView: View {
             Button("OK") { app.error = nil }
         }
         // The alarm's "Start challenge" button lands here, over whatever is on screen.
-        .fullScreenCover(item: Binding(get: { WakeSessionRouter.shared.pending }, set: { WakeSessionRouter.shared.pending = $0 })) { pending in
+        .cover(item: Binding(get: { WakeSessionRouter.shared.pending }, set: { WakeSessionRouter.shared.pending = $0 })) { pending in
             WakeSessionView(pending: pending).environment(app)
         }
+        // An invite link: nothing is accepted here. Without an account, sign in first; it waits.
+        .onOpenURL { url in
+            if AppRouter.shared.open(url), app.gate == .welcome || app.gate == .guest { app.gate = .signIn }
+        }
+        #if os(iOS)
+        // Wake-ups that follow this phone's time zone move with it, as soon as the app knows. (On a Mac
+        // the clock listens, since no window has to be open.)
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in Task { await SyncEngine.shared.topUp() } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in Task { await SyncEngine.shared.topUp() } }
+        #endif
     }
 
     @ViewBuilder private var gated: some View {
@@ -128,13 +108,21 @@ struct ChallengeDemoView: View {
 /// Four tabs (doc 03 §3): Friends, Routines, Challenges, You, with the Bloom icons (the same
 /// drawings as Android) and their words.
 struct MainTabs: View {
+    @Environment(AppModel.self) private var app
+    @State private var router = AppRouter.shared
+
     var body: some View {
-        TabView {
-            Tab("Friends", image: WMIcon.friends.rawValue) { NavigationStack { FriendsView() } }
-            Tab("Routines", image: WMIcon.alarm.rawValue) { NavigationStack { RoutinesView() } }
-            Tab("Challenges", image: WMIcon.trophy.rawValue) { NavigationStack { ChallengesView() } }
-            Tab("You", image: WMIcon.you.rawValue) { NavigationStack { YouView() } }
+        TabView(selection: $router.tab) {
+            Tab("Friends", image: WMIcon.friends.rawValue, value: MainTab.friends) { NavigationStack { FriendsView() } }
+            Tab("Routines", image: WMIcon.alarm.rawValue, value: MainTab.routines) { NavigationStack { RoutinesView() } }
+            Tab("Challenges", image: WMIcon.trophy.rawValue, value: MainTab.challenges) { NavigationStack { ChallengesView() } }
+            Tab("You", image: WMIcon.you.rawValue, value: MainTab.you) { NavigationStack { YouView() } }
         }
+        #if os(macOS)
+        .tabViewStyle(.sidebarAdaptable) // tabs become the window's sidebar
+        #endif
+        .modifier(InviteFlow())
+        .sheet(item: $router.conversation) { OpenedConversationView(conversationId: $0.id).environment(app).sheetSize() }
     }
 }
 

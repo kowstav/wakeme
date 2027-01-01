@@ -1,0 +1,4 @@
+#include "Shared.xcconfig"
+WAKEME_APS_ENVIRONMENT = production
+// tools/check-release-config.sh stops a Release build whose server address is missing or not HTTPS.
+#include? "Secrets.xcconfig"

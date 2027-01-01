@@ -1,12 +1,24 @@
 import Combine
+#if os(iOS)
 import FamilyControls
+#endif
 import SwiftUI
 import WakeMeAPI
 import WakeMeCore
 
+/// A friend's focus request waiting for the recipient's choice; nothing starts until Start.
+struct FocusRequest: Codable, Equatable, Identifiable {
+    let commandId: String
+    let friendId: String
+    let friendName: String
+    let minutes: Int
+    var id: String { commandId }
+}
+
 /// Focus (doc 03 §4E, ADR 0014; same flows as Android's FocusScreen): choose apps to keep closed,
 /// start a finite session yourself or when a friend asks, take a short break by finishing a
-/// challenge, and end it whenever you want. The chosen apps never leave this phone.
+/// challenge, and end it whenever you want. The chosen apps never leave this phone. On a
+/// Mac it is a shared timer: macOS gives apps no way to keep other apps closed, and it says so.
 struct FocusView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
@@ -18,7 +30,7 @@ struct FocusView: View {
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        List {
+        ScreenList {
             Group {
                 if !focus.authorized {
                     Section {
@@ -62,6 +74,7 @@ struct FocusView: View {
                         if !focus.hasSelection { Text("Choose at least one app below.") }
                     }
                 }
+                #if os(iOS)
                 Section {
                     Button { picking = true } label: {
                         Label { Text(focus.hasSelection ? "Change apps (\(focus.selection.applicationTokens.count + focus.selection.categoryTokens.count) chosen)" : "Choose apps") }
@@ -72,18 +85,26 @@ struct FocusView: View {
                 } header: {
                     Text("Apps to keep closed")
                 }
+                #else
+                Section {
+                    Text("On a Mac, focus is a timer with a friend. It can't keep other apps closed; Focus on your iPhone can.")
+                        .foregroundStyle(WMColor.textSecondary)
+                }
+                #endif
             }
             .cardRows()
         }
         .scrollContentBackground(.hidden)
         .background(WMColor.surface)
         .navigationTitle("Focus")
+        #if os(iOS)
         .familyActivityPicker(isPresented: $picking, selection: $focus.selection)
         .onChange(of: picking) { _, open in if !open { focus.saveSelection() } }
+        #endif
         .onReceive(ticker) { _ in now = FocusController.nowMs() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { focus.refresh() } }
         .task { focus.refresh() }
-        .fullScreenCover(isPresented: $earningBreak) {
+        .cover(isPresented: $earningBreak) {
             if let definition = Self.breakChallenge() {
                 ChallengeRunnerView(definition: definition, escapeLabel: "Back", onComplete: { _ in
                     focus.takeBreak()

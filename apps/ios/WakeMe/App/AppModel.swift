@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import UIKit
 import UserNotifications
 import WakeMeAPI
 import WakeMeCore
@@ -80,9 +79,16 @@ final class AppModel {
             return
         }
         await registerDevice()
+        guard me != nil else { return } // signed out from another device
         // Wake-ups set up before signing in become this account's routines (sync installs them).
         // Tried on every signed-in start, so any left by an offline sign-in move later.
-        await LocalRoutines.shared.moveToAccount(api: api)
+        let moved = await LocalRoutines.shared.moveToAccount(api: api)
+        #if os(macOS)
+        // They rang on this Mac before, so they keep ringing here.
+        if moved > 0, MacRinging.choice == nil { MacRinging.choice = true }
+        #else
+        _ = moved
+        #endif
         defaults.set(false, forKey: guestKey)
         Task { await SyncEngine.shared.sync(self) } // routines changed elsewhere, outcomes recorded offline
         gate = defaults.bool(forKey: selfSetupKey) ? .ready : .main
@@ -161,15 +167,28 @@ final class AppModel {
         me = defaults.data(forKey: meCacheKey).flatMap { try? JSONDecoder().decode(MeDTO.self, from: $0) }
     }
 
-    func signOut() async {
+    @ObservationIgnored private var signingOut = false
+
+    /// `revoked`: the server already knows, because another device signed this one out.
+    func signOut(revoked: Bool = false) async {
+        guard !signingOut else { return }
+        signingOut = true
+        defer { signingOut = false }
+        LocationSharer.shared.stop() // first: the position isn't read for a moment longer than needed
+        if !revoked { await tellServerSignedOut() }
         SyncEngine.shared.reset()
         for planId in WakeAlarms.shared.installedPlanIds() { WakeAlarms.shared.cancel(planId: planId) }
         await ChallengeStore.shared.clear()
         await ReceiptQueue.shared.clear()
         await GrantStore.shared.clear()
+        SoundLibrary.shared.clear()
         LocalRoutines.shared.clear()
         defaults.removeObject(forKey: guestKey)
         PushCenter.forget()
+        AppRouter.shared.reset()
+        #if os(macOS)
+        MacRinging.choice = nil
+        #endif
         await Session.shared.signOut()
         DeviceKey.shared.setDeviceId(nil)
         defaults.removeObject(forKey: meCacheKey)
@@ -177,39 +196,72 @@ final class AppModel {
         gate = .welcome
     }
 
+    /// So notifications about this account stop here and friends don't count on this device. Signing
+    /// out works without it: offline, or if the server is slow, it goes on after a few seconds.
+    private func tellServerSignedOut() async {
+        guard let id = await DeviceKey.shared.deviceId() else { return }
+        await withTaskGroup(of: Void.self) { [api] group in
+            group.addTask { try? await api.revokeDevice(id) }
+            group.addTask { try? await Task.sleep(for: .seconds(4)) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
     /// Wake alarms ring only on the owner's primary phone; no primary yet counts as primary,
-    /// so a single phone never silently skips its alarms.
-    func isPrimaryPhone() async -> Bool {
+    /// so a single phone never silently skips its alarms. A Mac is never primary: it rings its own
+    /// copy only when the person chose that, or has no phone (ADR 0023).
+    func ringsRoutinesHere() async -> Bool {
+        #if os(macOS)
+        macRingsRoutines(choice: MacRinging.choice, primaryDeviceId: me?.primaryDeviceId)
+        #else
         installsRoutines(primaryDeviceId: me?.primaryDeviceId, thisDeviceId: await DeviceKey.shared.deviceId())
+        #endif
     }
 
     func capabilities() async -> WakeMeAPI.DeviceCapabilities {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
+        #if os(macOS)
+        let alarms: Bool? = nil // macOS has no alarm permission; the server never counts a Mac as able to ring
+        #else
+        let alarms: Bool? = WakeAlarms.shared.authorization == .authorized
+        #endif
         return WakeMeAPI.DeviceCapabilities(
             notificationsAuthorized: settings.authorizationStatus == .authorized,
             timeSensitiveAuthorized: settings.timeSensitiveSetting == .enabled,
-            alarmAuthorized: WakeAlarms.shared.authorization == .authorized,
-            backgroundRefreshAvailable: UIApplication.shared.backgroundRefreshStatus == .available,
+            alarmAuthorized: alarms,
+            backgroundRefreshAvailable: Device.backgroundRefreshAvailable,
             speakerPreferenceSupported: false
         )
     }
 
-    /// Registers this installation's Secure Enclave key (software key in the Simulator).
+    /// Registers this installation's Secure Enclave key (a software key where there is no enclave).
+    /// The first phone becomes the one that rings; a Mac never does.
     func registerDevice() async {
+        #if os(macOS)
+        let makePrimary = false
+        #else
+        let makePrimary = me?.primaryDeviceId == nil
+        #endif
         do {
             let device = try await api.registerDevice(
                 installId: DeviceKey.shared.installId,
-                osVersion: UIDevice.current.systemVersion,
+                osVersion: Device.osVersion,
                 appBuild: (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1",
                 publicKeySPKIBase64: DeviceKey.shared.publicKeySPKIBase64(),
                 push: PushCenter.currentPush(),
                 capabilities: await capabilities(),
-                makePrimary: me?.primaryDeviceId == nil
+                makePrimary: makePrimary
             )
             DeviceKey.shared.setDeviceId(device.id)
             PushCenter.markSent(PushCenter.currentPush() != nil)
             await GrantStore.shared.refresh(api: api)
             if me?.primaryDeviceId == nil, let fresh = try? await api.me() { updateMe(fresh) }
+        } catch let e as APIError where e.code == "device_signed_out" {
+            // Signed out from another device: nothing of this account may stay or ring here.
+            guard !signingOut else { return }
+            await signOut(revoked: true)
+            error = e.message
         } catch {
             // Registration is retried on the next launch; personal alarms don't depend on it.
         }

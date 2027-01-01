@@ -48,3 +48,7 @@ apps/ios/WakeMeShieldConfig/*.entitlements
 apps/ios/WakeMeShieldAction/Info.plist
 apps/ios/WakeMeShieldAction/*.entitlements
 apps/ios/WakeMeUITests/Info.plist
+apps/ios/WakeMeWidget/Info.plist
+apps/ios/WakeMeWidget/*.entitlements
+apps/ios/WakeMeMac/Info.plist
+apps/ios/build/

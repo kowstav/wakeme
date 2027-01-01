@@ -4,7 +4,12 @@ options:
   bundleIdPrefix: app.wakeme
   deploymentTarget:
     iOS: "26.0"
+    macOS: "26.0"
   createIntermediateGroups: true
+# Addresses and publishable keys per configuration; your own values go in Config/Secrets.xcconfig.
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -26,6 +31,11 @@ targets:
     platform: iOS
     sources:
       - path: WakeMe
+      - path: AppIcon/iOS.xcassets
+    preBuildScripts: &releaseCheck
+      - name: Check release configuration
+        path: tools/check-release-config.sh
+        basedOnDependencyAnalysis: false
     dependencies:
       - package: WakeMeCore
         product: WakeMeCore
@@ -40,25 +50,34 @@ targets:
       - target: WakeMeFocusMonitor
       - target: WakeMeShieldConfig
       - target: WakeMeShieldAction
-    # APNs needs this in a signed build (development here; distribution signing sets production).
+      # The next wake-up on the Home and Lock Screen.
+      - target: WakeMeWidget
+    # APNs: development or production, from the configuration.
     # Family Controls (individual authorization) and the App Group the focus extensions share need
     # the owner's team; distribution needs Apple's Family Controls approval.
     entitlements:
       path: WakeMe/WakeMe.entitlements
       properties:
-        aps-environment: development
+        aps-environment: $(WAKEME_APS_ENVIRONMENT)
         com.apple.developer.applesignin: [Default]
+        # Invite links open the app (the API serves the matching association file).
+        com.apple.developer.associated-domains: ["applinks:$(WAKEME_INVITE_HOST)"]
+        # Quacks and safety alerts are sent as time-sensitive; without this iOS shows them as ordinary.
+        com.apple.developer.usernotifications.time-sensitive: true
         com.apple.developer.family-controls: true
         com.apple.security.application-groups: [group.app.wakeme.ios]
     info:
       path: WakeMe/Info.plist
       properties:
         CFBundleDisplayName: Wake Me
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIAppFonts: [Manrope.ttf]
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSSupportsLiveActivities: true
+        NSMicrophoneUsageDescription: Wake Me records a voice sound only when you choose Record, for up to 30 seconds. It stays on this device until you upload it.
         NSAlarmKitUsageDescription: Wake Me schedules the wake-ups you set or accept, so they ring even in silent mode or Focus.
         # fetch: background app refresh tops up armed routines and catches up on changes (SyncEngine).
         # location: a safety share the person started keeps sending while the app is in the
@@ -72,6 +91,9 @@ targets:
         WakeMeSupabaseURL: $(WAKEME_SUPABASE_URL)
         WakeMeSupabaseAnonKey: $(WAKEME_SUPABASE_ANON_KEY)
         WakeMeRevenueCatKey: $(WAKEME_REVENUECAT_IOS_KEY)
+        WakeMeInviteHost: $(WAKEME_INVITE_HOST)
+        # The invite page's "Open Wake Me" button, for when the universal link stayed in the browser.
+        CFBundleURLTypes: [{CFBundleURLName: app.wakeme.invite, CFBundleURLSchemes: [wakeme]}]
         # Plain HTTP only to the local dev backend; production uses HTTPS with platform trust.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -80,13 +102,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.wakeme.ios
         TARGETED_DEVICE_FAMILY: "1,2"
         ENABLE_PREVIEWS: YES
-        # Icons.xcassets holds the Bloom UI icons only; there is no app icon set yet (a store gate),
-        # so the asset compiler must not look for XcodeGen's default "AppIcon".
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
-        WAKEME_API_BASE_URL: "http://127.0.0.1:8787"
-        WAKEME_SUPABASE_URL: ""
-        WAKEME_SUPABASE_ANON_KEY: ""
-        WAKEME_REVENUECAT_IOS_KEY: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   WakeMeFocusMonitor:
     type: app-extension
     platform: iOS
@@ -101,6 +117,8 @@ targets:
       path: WakeMeFocusMonitor/Info.plist
       properties:
         CFBundleDisplayName: Wake Me focus
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.deviceactivity.monitor-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FocusMonitorExtension
@@ -122,6 +140,8 @@ targets:
       path: WakeMeShieldConfig/Info.plist
       properties:
         CFBundleDisplayName: Wake Me shield
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.ManagedSettingsUI.shield-configuration-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShieldConfigurationExtension
@@ -142,6 +162,8 @@ targets:
       path: WakeMeShieldAction/Info.plist
       properties:
         CFBundleDisplayName: Wake Me shield action
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.ManagedSettings.shield-action-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShieldActionExtension
@@ -149,6 +171,109 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.wakeme.ios.shield-action
         SWIFT_VERSION: "5.0"
+  WakeMeWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: WakeMeWidget
+    dependencies:
+      - package: WakeMeCore
+        product: WakeMeCore
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    entitlements:
+      path: WakeMeWidget/WakeMeWidget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.wakeme.ios]
+    info:
+      path: WakeMeWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Wake Me
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wakeme.ios.widget
+  # The Mac app (ADR 0023): the same screens, with its own alarm clock instead of AlarmKit. It shares
+  # the iPhone app's bundle ID, so one App Store purchase and one Plus subscription cover both.
+  WakeMeMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: WakeMe
+        excludes: ["iOS/**", "Info.plist", "*.entitlements"]
+      - path: WakeMeMac
+        excludes: ["Info.plist", "*.entitlements"]
+      - path: AppIcon/Mac.xcassets
+    preBuildScripts: *releaseCheck
+    dependencies:
+      - package: WakeMeCore
+        product: WakeMeCore
+      - package: WakeMeCore
+        product: WakeMeAPI
+      - package: RevenueCat
+        product: RevenueCat
+      - sdk: AppIntents.framework
+    info:
+      path: WakeMeMac/Info.plist
+      properties:
+        CFBundleDisplayName: Wake Me
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.lifestyle
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        # Fonts, relative to Contents/Resources.
+        ATSApplicationFontsPath: .
+        NSMicrophoneUsageDescription: Wake Me records a voice sound only when you choose Record, for up to 30 seconds. It stays on this device until you upload it.
+        NSLocationUsageDescription: &location Wake Me shares your location only when you start a check-in, location share or SOS, only with the friends you pick, and only until it ends or you stop it.
+        NSLocationWhenInUseUsageDescription: *location
+        ITSAppUsesNonExemptEncryption: false
+        NSHumanReadableCopyright: Wake Me
+        WakeMeAPIBaseURL: $(WAKEME_API_BASE_URL)
+        WakeMeSupabaseURL: $(WAKEME_SUPABASE_URL)
+        WakeMeSupabaseAnonKey: $(WAKEME_SUPABASE_ANON_KEY)
+        WakeMeRevenueCatKey: $(WAKEME_REVENUECAT_IOS_KEY)
+        WakeMeInviteHost: $(WAKEME_INVITE_HOST)
+        CFBundleURLTypes: [{CFBundleURLName: app.wakeme.invite, CFBundleURLSchemes: [wakeme]}]
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wakeme.ios
+        PRODUCT_NAME: Wake Me
+        PRODUCT_MODULE_NAME: WakeMe
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_PREVIEWS: YES
+        COMBINE_HIDPI_IMAGES: YES
+      configs:
+        # Push, Sign in with Apple and associated domains need a signing team; macOS refuses to start
+        # an app that claims them without one. A Debug build runs on any Mac, sandboxed the same way.
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: WakeMeMac/WakeMeMacLocal.entitlements
+          CODE_SIGN_IDENTITY: "-"
+          CODE_SIGN_STYLE: Manual
+        Release:
+          CODE_SIGN_ENTITLEMENTS: WakeMeMac/WakeMeMac.entitlements
+  WakeMeMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: WakeMeMacTests
+    dependencies:
+      - target: WakeMeMac
+      - package: WakeMeCore
+        product: WakeMeCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wakeme.ios.mactests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Wake Me.app/Contents/MacOS/Wake Me
+        BUNDLE_LOADER: $(TEST_HOST)
   WakeMeUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -174,3 +299,11 @@ schemes:
     test:
       targets:
         - WakeMeUITests
+  WakeMeMac:
+    build:
+      targets:
+        WakeMeMac: all
+        WakeMeMacTests: [test]
+    test:
+      targets:
+        - WakeMeMacTests

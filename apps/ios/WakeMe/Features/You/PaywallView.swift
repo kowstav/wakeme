@@ -16,6 +16,7 @@ struct PaywallView: View {
     @State private var busy = false
     @State private var note: String?
     @State private var manage = false
+    @Environment(\.openURL) private var openURL
 
     /// Mirrors PLAN_LIMITS / PLUS_MONTHLY_CREDITS in services/api/src/modules/billing/service.ts.
     private let plusRoutines = 30
@@ -75,9 +76,18 @@ struct PaywallView: View {
             }
             .background(WMColor.surface)
             .navigationTitle("Plus")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            #if os(iOS)
             .manageSubscriptionsSheet(isPresented: $manage)
+            #else
+            // macOS has no in-app sheet for this; the App Store's own page opens instead.
+            .onChange(of: manage) { _, show in
+                guard show else { return }
+                manage = false
+                openURL(URL(string: "https://apps.apple.com/account/subscriptions")!)
+            }
+            #endif
             .task { await load() }
         }
     }

@@ -13,6 +13,8 @@ struct RoutineEditorView: View {
     var friend: FriendDTO? = nil
     /// Guest use: saved and armed on this phone only (no account, no server).
     var guest = false
+    /// A routine to start from ("Use this routine again").
+    var reuse: PlanVersionDTO? = nil
     let onSaved: () async -> Void
 
     @State private var time = Calendar.current.date(bySettingHour: 7, minute: 0, second: 0, of: Date()) ?? Date()
@@ -29,7 +31,7 @@ struct RoutineEditorView: View {
     @State private var message: String?
 
     private var limits: AlarmLimits? { friend?.theyAllowMe?.limits.alarm }
-    private var sounds: [String] { friend == nil ? bundledSounds : (limits?.sounds ?? []) }
+    private var sounds: [String] { friend == nil ? bundledSounds + (guest ? [] : SoundLibrary.shared.ready) : (limits?.sounds ?? []) }
     private var ringChoices: [Int] {
         guard let max = limits?.maxAlarmSeconds, friend != nil else { return [30, 60, 90, 120] }
         let choices = [30, 60, 90, 120].filter { $0 <= max }
@@ -49,11 +51,43 @@ struct RoutineEditorView: View {
         return !days.allSatisfy { (try? isWithinAnyWindow(localTime: localTime, weekday: $0, windows)) == true }
     }
 
+    /// Starting points beyond waking up (doc 04 §9), the same ones as Android.
+    private struct Preset: Identifiable {
+        let name: String
+        let icon: WMIcon
+        let hour: Int
+        let days: Set<Int>
+        var id: String { name }
+    }
+    private static let presets: [Preset] = [
+        .init(name: "Wake-up", icon: .sun, hour: 7, days: [1, 2, 3, 4, 5]),
+        .init(name: "Study", icon: .book, hour: 18, days: [1, 2, 3, 4, 5]),
+        .init(name: "Gym", icon: .dumbbell, hour: 7, days: [1, 3, 5]),
+        .init(name: "Language practice", icon: .language, hour: 18, days: [1, 2, 3, 4, 5]),
+        .init(name: "Music practice", icon: .music, hour: 18, days: [1, 2, 3, 4, 5]),
+    ]
+    @State private var preset = "Wake-up"
+
+    private func use(_ p: Preset) {
+        preset = p.name
+        label = p.name == "Wake-up" ? "" : p.name
+        ring = p.name == "Wake-up" ? 90 : 30
+        days = p.days
+        time = Calendar.current.date(bySettingHour: p.hour, minute: 0, second: 0, of: Date()) ?? time
+    }
+
     var body: some View {
         let name = friend?.user.displayName ?? ""
         NavigationStack {
             Form {
                 Group {
+                    if friend == nil, reuse == nil {
+                        Section {
+                            Picker("Routine", selection: Binding(get: { preset }, set: { id in Self.presets.first { $0.id == id }.map(use) })) {
+                                ForEach(Self.presets) { p in Label(p.name, image: p.icon.rawValue).tag(p.id) }
+                            }
+                        }
+                    }
                     Section {
                         DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
                             .font(.title3.weight(.semibold)).monospacedDigit()
@@ -77,6 +111,9 @@ struct RoutineEditorView: View {
                     Section {
                         Picker("Sound", selection: $sound) {
                             ForEach(sounds, id: \.self) { Text(soundName($0)).tag($0) }
+                        }
+                        if friend == nil, !guest {
+                            NavigationLink("Record a voice sound") { VoiceSoundsView() }
                         }
                         Picker("Ring for", selection: $ring) {
                             ForEach(ringChoices, id: \.self) { Text("\($0) seconds").tag($0) }
@@ -104,10 +141,10 @@ struct RoutineEditorView: View {
                     if friend == nil {
                         Section {
                             DisclosureGroup("Travel & time zone") {
-                                Toggle("Follow my phone when I travel", isOn: $followTravel)
+                                Toggle("Follow my \(Device.word) when I travel", isOn: $followTravel)
                             }
                         } footer: {
-                            Text(followTravel ? "Rings at this time wherever the phone is." : "Keeps this time in \(TimeZone.current.identifier) when you travel.")
+                            Text(followTravel ? "Rings at this time wherever the \(Device.word) is. Open Wake Me after you land, so alarms already set move to the new time zone." : "Keeps this time in \(TimeZone.current.identifier) when you travel.")
                         }
                     }
                 }
@@ -116,7 +153,7 @@ struct RoutineEditorView: View {
             .scrollContentBackground(.hidden)
             .background(WMColor.surface)
             .navigationTitle(friend == nil ? "New wake-up" : "Suggest a wake-up")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -127,7 +164,13 @@ struct RoutineEditorView: View {
             .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) { Button("OK") { message = nil } }
             .task {
                 prepare()
-                if !guest { challenges = (try? await app.api.challenges()) ?? [] }
+                if !guest {
+                    let listed = try? await app.api.challenges()
+                    challenges = listed ?? []
+                    // A reused routine's challenge may have been deleted or replaced since. Not
+                    // knowing (offline) is no reason to drop it: the server checks it on saving.
+                    if listed != nil, let revision = challengeRevision, !challenges.contains(where: { $0.publishedRevisionId == revision }) { challengeRevision = nil }
+                }
             }
         }
     }
@@ -136,6 +179,16 @@ struct RoutineEditorView: View {
     private func prepare() {
         guard !prepared else { return }
         prepared = true
+        if let reuse {
+            label = reuse.label
+            if let chosen = reuse.recurrence.days, !chosen.isEmpty { days = Set(chosen) }
+            if let minute = try? minuteOfDay(reuse.localTime) { time = Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()) ?? time }
+            if sounds.contains(reuse.soundId) { sound = reuse.soundId }
+            if ringChoices.contains(reuse.ringSeconds) { ring = reuse.ringSeconds }
+            followTravel = reuse.timeZonePolicy == "device"
+            challengeRevision = reuse.challengeRevisionId
+            followUp = reuse.followUpDelaySeconds != nil
+        }
         guard friend != nil, let limits else { return }
         if let first = limits.sounds.first { sound = first }
         ring = ringChoices.contains(ring) ? ring : (ringChoices.last ?? ring)
@@ -166,7 +219,7 @@ struct RoutineEditorView: View {
         )
         if guest {
             // Alarm access is needed to arm it on this phone; asked for here, at wake setup.
-            if WakeAlarms.shared.authorization == .notDetermined { _ = await WakeAlarms.shared.requestAuthorization() }
+            await WakeAlarms.shared.askForWhatItNeeds()
             _ = await LocalRoutines.shared.save(terms)
             await onSaved()
             dismiss()
@@ -179,7 +232,7 @@ struct RoutineEditorView: View {
             return
         }
         // Alarm access is asked for here, when it is needed (doc 03 §5 step 7); a suggestion rings on their phone.
-        if friend == nil, WakeAlarms.shared.authorization == .notDetermined { _ = await WakeAlarms.shared.requestAuthorization() }
+        if friend == nil { await WakeAlarms.shared.askForWhatItNeeds() }
         await onSaved()
         dismiss()
     }
@@ -195,6 +248,7 @@ func soundName(_ id: String) -> String {
     case "bundled:pulse.wake": "Wake pulse"
     case "bundled:quack.double": "Double quack"
     case "bundled:chime.soft": "Soft chime"
+    case let id where id.hasPrefix("media:"): SoundLibrary.name(id)
     default: AnimalSounds.sound(id)?.name ?? id.replacingOccurrences(of: "bundled:", with: "").replacingOccurrences(of: ".", with: " ")
     }
 }

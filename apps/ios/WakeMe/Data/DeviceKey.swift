@@ -4,7 +4,8 @@ import WakeMeAPI
 
 /// This installation's signing key. On a real iPhone the private key lives in the
 /// Secure Enclave and never leaves it; the Simulator has no Secure Enclave, so there
-/// a software key is kept in the Keychain (debug use only). Keys and the install ID are
+/// a software key is kept in the Keychain (debug use only). So it is on a Mac without a usable
+/// Secure Enclave. Keys and the install ID are
 /// also held in memory once created, so one process always signs with the key it
 /// registered, even where the Keychain refuses writes (an unsigned Simulator build).
 final class DeviceKey: DeviceSigner, @unchecked Sendable {
@@ -14,6 +15,7 @@ final class DeviceKey: DeviceSigner, @unchecked Sendable {
     private var cachedInstallId: String?
     private var enclaveKey: SecureEnclave.P256.Signing.PrivateKey?
     private var softwareKey: P256.Signing.PrivateKey?
+    private var enclaveFailed = false
 
     private enum K {
         static let seKey = "device.se.key"
@@ -58,17 +60,25 @@ final class DeviceKey: DeviceSigner, @unchecked Sendable {
 
     private func withKey<T>(se: (SecureEnclave.P256.Signing.PrivateKey) throws -> T, sw: (P256.Signing.PrivateKey) throws -> T) throws -> T {
         try lock.withLock {
-            if SecureEnclave.isAvailable {
+            if SecureEnclave.isAvailable, !enclaveFailed {
                 if enclaveKey == nil {
                     if let blob = Keychain.data(for: K.seKey), let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob) {
                         enclaveKey = key
                     } else {
-                        let key = try SecureEnclave.P256.Signing.PrivateKey()
-                        Keychain.set(key.dataRepresentation, for: K.seKey)
-                        enclaveKey = key
+                        do {
+                            let key = try SecureEnclave.P256.Signing.PrivateKey()
+                            Keychain.set(key.dataRepresentation, for: K.seKey)
+                            enclaveKey = key
+                        } catch {
+                            #if os(macOS)
+                            enclaveFailed = true // reported available, but not to this Mac or build
+                            #else
+                            throw error
+                            #endif
+                        }
                     }
                 }
-                return try se(enclaveKey!)
+                if let enclaveKey { return try se(enclaveKey) }
             }
             if softwareKey == nil {
                 if let raw = Keychain.data(for: K.swKey), let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) {

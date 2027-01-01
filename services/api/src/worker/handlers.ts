@@ -197,7 +197,7 @@ async function notifyGeneric(job: OutboxJob, deps: Deps): Promise<void> {
   const template = String(job.payload['template']) as Template;
   const name = actor?.display_name ?? 'A friend';
   const isSafety = ['sos', 'checkin_started', 'share_started', 'checked_in', 'checkin_missed', 'safety_acknowledged'].includes(template);
-  const data: Record<string, string> = { t: isSafety ? 'safety' : template.startsWith('message') ? 'message' : 'generic' };
+  const data: Record<string, string> = { t: isSafety ? 'safety' : template.startsWith('message') ? 'message' : template === 'sound_offered' ? 'sound' : 'generic' };
   if (job.payload['sessionId']) data['id'] = String(job.payload['sessionId']);
   if (job.payload['conversationId']) data['id'] = String(job.payload['conversationId']);
   await notifyUser(deps, user, template, name, {

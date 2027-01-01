@@ -37,6 +37,7 @@ struct CirclesSection: View {
             Text("Circles")
         }
         .task { await load() }
+        .onChange(of: AppRouter.shared.refreshes) { Task { await load() } }
         .alert("New circle", isPresented: $naming) {
             TextField("Circle name", text: $name)
             Button("Create") { Task { await create() } }
@@ -75,7 +76,7 @@ struct CircleView: View {
     @State private var chatting = false
 
     var body: some View {
-        List {
+        ScreenList {
             if let d = detail {
                 let admin = d.circle.role == "owner" || d.circle.role == "admin"
                 // Quick actions: the words stay visible ("Invite" is read as "Invite to this circle").
@@ -126,7 +127,7 @@ struct CircleView: View {
             if let d = detail { ConversationView(conversationId: d.circle.conversationId, friendName: d.circle.name) }
         }
         .task { await load() }
-        .sheet(item: $invite) { inv in InviteSheet(invite: inv) }
+        .sheet(item: $invite) { inv in InviteSheet(invite: inv).sheetSize(height: 420) }
         .alert("Leave \(detail?.circle.name ?? "this circle")?", isPresented: $confirmLeave) {
             Button("Leave", role: .destructive) { Task { await leave() } }
             Button("Cancel", role: .cancel) {}

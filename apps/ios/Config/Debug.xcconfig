@@ -1,0 +1,5 @@
+#include "Shared.xcconfig"
+// The local dev backend (npm run dev -w @wakeme/api), over plain HTTP on this machine only.
+WAKEME_API_BASE_URL = http:/$()/127.0.0.1:8787
+WAKEME_APS_ENVIRONMENT = development
+#include? "Secrets.xcconfig"

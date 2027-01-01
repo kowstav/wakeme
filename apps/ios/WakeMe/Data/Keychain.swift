@@ -2,12 +2,19 @@ import Foundation
 import Security
 
 /// Small Keychain wrapper. Items are this-device-only and readable after first unlock,
-/// so signing receipts after an alarm works while the phone is locked.
+/// so signing receipts after an alarm works while the device is locked. On a Mac this is the
+/// data-protection keychain, the same one iPhone uses; a build without a signing team can't use it,
+/// so such a local build simply doesn't stay signed in (nothing falls back to a plain file).
 enum Keychain {
     private static let service = "app.wakeme.ios"
 
+    private static func item(_ key: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key,
+         kSecUseDataProtectionKeychain as String: true]
+    }
+
     static func set(_ data: Data, for key: String) {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
+        let query = item(key)
         SecItemDelete(query as CFDictionary)
         var add = query
         add[kSecValueData as String] = data
@@ -16,10 +23,9 @@ enum Keychain {
     }
 
     static func data(for key: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key,
-            kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        var query = item(key)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
         return SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
     }
@@ -28,7 +34,6 @@ enum Keychain {
     static func set(_ string: String, for key: String) { set(Data(string.utf8), for: key) }
 
     static func delete(_ key: String) {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
-        SecItemDelete(query as CFDictionary)
+        SecItemDelete(item(key) as CFDictionary)
     }
 }

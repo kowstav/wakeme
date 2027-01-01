@@ -32,7 +32,7 @@ public struct MeDTO: Codable, Equatable, Sendable {
     public var limits: LimitsDTO
 }
 
-public struct DeviceDTO: Codable, Equatable, Sendable { public var id: String; public var platform: String; public var isPrimary: Bool; public var pushRegistered: Bool; public var readinessIssues: [String]; public var osVersion: String?; public var lastSeenAt: String? }
+public struct DeviceDTO: Codable, Equatable, Identifiable, Sendable { public var id: String; public var platform: String; public var isPrimary: Bool; public var pushRegistered: Bool; public var readinessIssues: [String]; public var osVersion: String?; public var lastSeenAt: String? }
 public struct DevicesDTO: Codable, Sendable { public var devices: [DeviceDTO] }
 
 public struct PublicUser: Codable, Equatable, Sendable, Hashable { public var id: String; public var displayName: String }

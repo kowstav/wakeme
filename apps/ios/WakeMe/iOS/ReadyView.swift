@@ -25,7 +25,7 @@ struct ReadyView: View {
                         case .denied:
                             StatusPill(text: "Alarms are turned off for Wake Me", tone: .danger, icon: toneIcon(.danger))
                             SecondaryButton(title: "Open Settings", icon: .arrowUpRight) {
-                                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                                Device.openSettings()
                             }
                         default:
                             PrimaryButton(title: "Allow alarms") {
@@ -63,7 +63,7 @@ struct ReadyView: View {
         // The heading above is the screen's one visible title, so the bar shows none (an empty
         // principal item did not hide it on iOS 26: ios run 45). The heading is a header for VoiceOver.
         .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineTitle()
     }
 
     private func stepHeader(icon: WMIcon, family: WMFamily, title: String) -> some View {

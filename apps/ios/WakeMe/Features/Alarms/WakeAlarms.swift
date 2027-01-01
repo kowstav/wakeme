@@ -1,65 +1,6 @@
-import ActivityKit
-@preconcurrency import AlarmKit
-import AppIntents
 import Foundation
-import SwiftUI
+import Observation
 import WakeMeCore
-
-/// What travels with an AlarmKit alarm, so the app can open the right wake session.
-nonisolated struct WakeAlarmMetadata: AlarmMetadata {
-    var planId: String
-    var occurrenceKey: String
-    var role: String
-    var challengeRevisionId: String?
-}
-
-/// Opens the in-app wake challenge from the alarm's secondary button. Never needs the
-/// network: the challenge revision was installed and verified with the routine.
-struct OpenWakeChallengeIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Start wake challenge"
-    static let openAppWhenRun = true
-
-    @Parameter(title: "Plan") var planId: String
-    @Parameter(title: "Occurrence") var occurrenceKey: String
-
-    init() {}
-    init(planId: String, occurrenceKey: String) {
-        self.planId = planId
-        self.occurrenceKey = occurrenceKey
-    }
-
-    func perform() async throws -> some IntentResult {
-        await MainActor.run { WakeSessionRouter.shared.pending = .init(planId: planId, occurrenceKey: occurrenceKey) }
-        return .result()
-    }
-}
-
-/// Runs after the person stops an alarm with the system control; the alarm has already
-/// stopped, and this never replaces or delays stopping. Records "stopped" (never completion)
-/// and arms the occurrence that entered the window (ADR 0011). Needs no network: the outcome
-/// waits in the queue.
-struct WakeAlarmStoppedIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Wake alarm stopped"
-    static let isDiscoverable = false
-
-    @Parameter(title: "Plan") var planId: String
-    @Parameter(title: "Occurrence") var occurrenceKey: String
-    @Parameter(title: "Version") var version: Int
-
-    init() {}
-    init(planId: String, occurrenceKey: String, version: Int) {
-        self.planId = planId
-        self.occurrenceKey = occurrenceKey
-        self.version = version
-    }
-
-    func perform() async throws -> some IntentResult {
-        // Local work first; reporting to the server comes last and may finish later.
-        await ReceiptQueue.shared.record(.init(planId: planId, occurrenceKey: occurrenceKey, version: version, outcome: "stopped"))
-        await SyncEngine.shared.topUp()
-        return .result()
-    }
-}
 
 /// The wake session the app should show next (set by the alarm's challenge button).
 @MainActor
@@ -86,62 +27,68 @@ enum InstallResult: Equatable {
     case failed(String)
 }
 
-/// What this phone armed for one routine, kept so the window can be topped up offline.
-struct ArmedRoutine: Codable, Equatable {
-    struct Alarm: Codable, Equatable {
-        var id: UUID
-        var role: AlarmRole
-        var occurrenceKey: String
-        var fireAt: Date
-    }
-
-    var routine: InstalledRoutine
-    var label: String
-    /// Repeated in each receipt for this version (e.g. challenge_unavailable).
-    var errorCode: String?
-    var alarms: [Alarm]
-    /// Occurrences whose wake session finished: their follow-up is never armed again.
-    var finished: [String] = []
+/// What rings the alarms: AlarmKit on iPhone and iPad (`AlarmKitBackend`), the running app itself on
+/// a Mac (`MacAlarmBackend`), where the system has no alarm service for apps (ADR 0023).
+protocol AlarmBackend: Sendable {
+    var authorization: AlarmAuthorization { get }
+    /// Asked for only when the person sets up a wake-up (doc 03 §5 step 7).
+    func requestAuthorization() async -> AlarmAuthorization
+    /// Replaces any alarm with the same id.
+    func schedule(_ alarm: ScheduledAlarm, routine: InstalledRoutine, label: String) async throws
+    func scheduleTest(id: UUID, at fireAt: Date) async throws
+    func scheduleWakeRequest(id: UUID, commandId: String, soundId: String, friendName: String, at fireAt: Date) async throws
+    func cancel(id: UUID)
+    /// Nil when the system can't say.
+    func scheduledIds() -> Set<UUID>?
 }
 
-/// AlarmKit integration (doc 06): alarms are scheduled locally from the accepted routine
-/// version, so ringing never needs the network. Each routine is armed over a rolling window
-/// (ADR 0011) because the app doesn't run when an alarm rings; the window is topped up whenever
-/// it does. The system Stop control is kept as is (current `Alert` initializer without a custom
-/// stop button). The secondary button opens the challenge. Completing the challenge cancels the
-/// follow-up; stopping does not.
-/// Not main-actor isolated: AlarmManager is a thread-safe system service and isn't Sendable,
-/// so its async calls must stay in this type's own (nonisolated) context. Installs and top-ups
-/// are serialized by SyncEngine; the bookkeeping itself is behind a lock.
+/// The alarms this device has armed. They are scheduled locally from the accepted routine version,
+/// so ringing never needs the network. Each routine is armed over a rolling window (ADR 0011)
+/// because the app may not run when an alarm rings; the window is topped up whenever it does.
+/// Completing the challenge cancels the follow-up; stopping does not.
+/// Installs and top-ups are serialized by SyncEngine; the bookkeeping itself is behind a lock.
 final class WakeAlarms: @unchecked Sendable {
-    static let shared = WakeAlarms()
-    private let manager = AlarmManager.shared
+    static let shared = WakeAlarms(backend: makeAlarmBackend())
+    private let backend: any AlarmBackend
+    /// UserDefaults is thread-safe but not marked Sendable; every read-change-write is under `lock`.
+    private let defaults: UserDefaults
     private let armedKey = "wakeme.armed" // planId → ArmedRoutine
     private let lock = NSLock()
 
-    var authorization: AlarmAuthorization {
-        switch manager.authorizationState {
-        case .authorized: .authorized
-        case .denied: .denied
-        default: .notDetermined
-        }
+    private let changed: @Sendable (UpcomingAlarms) -> Void
+
+    init(backend: any AlarmBackend, defaults: UserDefaults = .standard, changed: @escaping @Sendable (UpcomingAlarms) -> Void = armedChanged) {
+        self.backend = backend
+        self.defaults = defaults
+        self.changed = changed
     }
 
-    /// Asked for only when the person sets up a wake-up (doc 03 §5 step 7).
-    func requestAuthorization() async -> AlarmAuthorization {
-        do {
-            switch try await manager.requestAuthorization() {
-            case .authorized: return .authorized
-            case .denied: return .denied
-            default: return .notDetermined
-            }
-        } catch {
-            return authorization
-        }
+    var authorization: AlarmAuthorization { backend.authorization }
+
+    func requestAuthorization() async -> AlarmAuthorization { await backend.requestAuthorization() }
+
+    /// A wake-up was just saved on this device: ask for what it needs to ring or to say it didn't.
+    @MainActor func askForWhatItNeeds() async {
+        #if os(macOS)
+        MacAlarmNotices.askIfNeeded()
+        #else
+        if authorization == .notDetermined { _ = await requestAuthorization() }
+        #endif
+    }
+
+    /// What will really ring, for the widget: nothing while alarms are turned off for Wake Me.
+    /// Called on every top-up too, because that can change in Settings at any time.
+    func publishUpcoming() { changed(upcoming(armedMap())) }
+
+    private func upcoming(_ map: [String: ArmedRoutine]) -> UpcomingAlarms {
+        guard authorization == .authorized else { return UpcomingAlarms(items: []) }
+        return UpcomingAlarms(items: map.values.flatMap { entry in
+            entry.alarms.filter { $0.role == .main }.map { .init(fireAt: $0.fireAt, label: entry.label) }
+        })
     }
 
     /// Installs the routine's window, replacing whatever was armed for it. Reports exactly what
-    /// AlarmKit accepted: if it stops accepting alarms part-way, the earlier ones stay armed.
+    /// the system accepted: if it stops accepting alarms part-way, the earlier ones stay armed.
     func install(_ routine: InstalledRoutine, label: String, errorCode: String? = nil, now: Date = Date()) async -> InstallResult {
         guard authorization == .authorized else { return .notAuthorized }
         let alarms: [ScheduledAlarm]
@@ -154,62 +101,78 @@ final class WakeAlarms: @unchecked Sendable {
         if alarms.isEmpty { return .nothingToSchedule }
         var armed: [ArmedRoutine.Alarm] = []
         for a in alarms {
-            do {
-                try await schedule(a, routine: routine, label: label)
-            } catch {
-                break
-            }
-            armed.append(.init(id: a.alarmUUID, role: a.role, occurrenceKey: a.occurrenceKey, fireAt: a.fireAt))
+            guard (try? await backend.schedule(a, routine: routine, label: label)) != nil else { break }
+            armed.append(.init(a))
         }
         guard !armed.isEmpty else { return .failed("alarmkit_schedule_failed") }
         update { $0[routine.planId] = ArmedRoutine(routine: routine, label: label, errorCode: errorCode, alarms: armed) }
         return .scheduled(armed.map(\.fireAt))
     }
 
-    /// Arms the occurrences that entered the window since the routine was installed, and
-    /// re-arms future alarms AlarmKit no longer has (alarms turned off and on again). Alarms
-    /// already armed stay as they are: a follow-up pending for an occurrence that just rang is
-    /// kept, and one cancelled by finishing the wake session isn't brought back. Local only.
-    /// Returns true when alarms were added.
+    /// Brings a routine's armed alarms in line with its terms (`armingChanges`): adds the occurrences
+    /// that entered the window, moves alarms after travel, and re-arms any the system lost (alarms
+    /// turned off and on again). A follow-up pending for an occurrence that just rang is kept, and
+    /// one cancelled by finishing the wake session isn't brought back. Local only.
+    /// Returns true when what is armed changed.
     @discardableResult
     func topUp(planId: String, now: Date = Date()) async -> Bool {
-        guard authorization == .authorized, let entry = armedMap()[planId] else { return false }
-        let present = (try? manager.alarms).map { Set($0.map(\.id)) }
+        guard authorization == .authorized, let entry = armedMap()[planId],
+              let changes = try? armingChanges(entry, now: now, deviceZone: .current, present: backend.scheduledIds()) else { return false }
+        let known = Set(entry.alarms.map(\.id))
         var fresh: [ArmedRoutine.Alarm] = []
-        func arm(_ a: ScheduledAlarm) async -> Bool {
-            guard (try? await schedule(a, routine: entry.routine, label: entry.label)) != nil else { return false }
-            fresh.append(.init(id: a.alarmUUID, role: a.role, occurrenceKey: a.occurrenceKey, fireAt: a.fireAt))
-            return true
-        }
-        if let present {
-            for a in entry.alarms where a.fireAt > now && !present.contains(a.id) && isArmed(planId: planId, id: a.id) {
-                _ = await arm(ScheduledAlarm(planId: planId, version: entry.routine.version, occurrenceKey: a.occurrenceKey, role: a.role, fireAt: a.fireAt))
+        var dropped = Set(changes.cancel)
+        for a in changes.schedule {
+            let id = a.alarmUUID
+            if known.contains(id) {
+                // Finished meanwhile (its challenge cancelled the follow-up): it must not come back.
+                guard isArmed(planId: planId, id: id) else { continue }
+                backend.cancel(id: id)
+            }
+            if (try? await backend.schedule(a, routine: entry.routine, label: entry.label)) != nil {
+                fresh.append(.init(a))
+            } else if known.contains(id) {
+                dropped.insert(id) // not armed any more; the next top-up tries again
+            } else {
+                break
             }
         }
-        let known = Set(entry.alarms.map(\.id))
-        var added = false
-        for a in (try? scheduleFor(entry.routine, now: now, deviceZone: .current)) ?? [] where !known.contains(a.alarmUUID) {
-            if a.role == .followUp && entry.finished.contains(a.occurrenceKey) { continue }
-            guard await arm(a) else { break }
-            added = true
-        }
+        for id in changes.cancel { backend.cancel(id: id) }
         let cutoff = now.addingTimeInterval(-86_400)
         var orphaned: [ArmedRoutine.Alarm] = []
         update { map in
-            // Merge into what is stored now; it may have changed while AlarmKit was busy.
+            // Merge into what is stored now; it may have changed while the system was busy.
             guard var current = map[planId] else {
                 orphaned = fresh
                 return
             }
             guard current.routine == entry.routine else { return }
-            current.alarms.removeAll { $0.fireAt < cutoff }
-            for f in fresh where !current.alarms.contains(where: { $0.id == f.id }) { current.alarms.append(f) }
+            // Finished while it was being scheduled: that follow-up must not ring.
+            orphaned = fresh.filter { $0.role == .followUp && current.finished.contains($0.occurrenceKey) }
+            fresh.removeAll { f in orphaned.contains { $0.id == f.id } }
+            let moved = Set(fresh.map(\.id))
+            current.alarms.removeAll { $0.fireAt < cutoff || dropped.contains($0.id) || moved.contains($0.id) }
+            current.alarms.append(contentsOf: fresh)
             current.alarms.sort { $0.fireAt < $1.fireAt }
             map[planId] = current
         }
-        // The routine was ended meanwhile: nothing just added may ring.
-        for a in orphaned { try? manager.cancel(id: a.id) }
-        return added && orphaned.isEmpty
+        // Ended meanwhile: nothing just added may ring.
+        for a in orphaned { backend.cancel(id: a.id) }
+        guard armedRoutine(planId: planId) != nil else { return false }
+        let before = Dictionary(uniqueKeysWithValues: entry.alarms.map { ($0.id, $0.fireAt) })
+        return !dropped.isEmpty || fresh.contains { before[$0.id] != $0.fireAt }
+    }
+
+    /// Sets the alarms that use these sounds again: the system keeps the file name it was given, and a
+    /// recording has just arrived or gone away. One about to ring is left as it is.
+    func rearm(soundIds: Set<String>, now: Date = Date()) async {
+        for (planId, entry) in armedMap() where soundIds.contains(entry.routine.soundId) {
+            for a in entry.alarms where a.fireAt > now.addingTimeInterval(10) && isArmed(planId: planId, id: a.id) {
+                backend.cancel(id: a.id)
+                try? await backend.schedule(ScheduledAlarm(planId: planId, version: entry.routine.version, occurrenceKey: a.occurrenceKey, role: a.role, fireAt: a.fireAt), routine: entry.routine, label: entry.label)
+                // Ended or finished while the system was busy. (If it refused, the next top-up tries again.)
+                if !isArmed(planId: planId, id: a.id) { backend.cancel(id: a.id) }
+            }
+        }
     }
 
     /// Alarms still ahead for a routine, soonest first.
@@ -219,7 +182,7 @@ final class WakeAlarms: @unchecked Sendable {
 
     func armedRoutine(planId: String) -> ArmedRoutine? { armedMap()[planId] }
 
-    /// The soonest main alarm armed on this phone across routines, for the home screen.
+    /// The soonest main alarm armed on this device across routines, for the home screen.
     func nextMainAlarm(after now: Date = Date()) -> (fireAt: Date, label: String)? {
         armedMap().values
             .flatMap { r in r.alarms.filter { $0.role == .main && $0.fireAt > now }.map { ($0.fireAt, r.label) } }
@@ -227,7 +190,7 @@ final class WakeAlarms: @unchecked Sendable {
             .map { (fireAt: $0.0, label: $0.1) }
     }
 
-    /// The installed version and challenge for a routine on this phone (for the wake session).
+    /// The installed version and challenge for a routine on this device (for the wake session).
     func installedRoutine(planId: String) -> (version: Int, challengeRevisionId: String?)? {
         armedMap()[planId].map { ($0.routine.version, $0.routine.challengeRevisionId) }
     }
@@ -236,7 +199,7 @@ final class WakeAlarms: @unchecked Sendable {
     func cancel(planId: String) {
         var removed: ArmedRoutine?
         update { map in removed = map.removeValue(forKey: planId) }
-        for a in removed?.alarms ?? [] { try? manager.cancel(id: a.id) }
+        for a in removed?.alarms ?? [] { backend.cancel(id: a.id) }
     }
 
     /// Completion or the safe escape cancels the pending follow-up; the system Stop alone does not.
@@ -248,29 +211,10 @@ final class WakeAlarms: @unchecked Sendable {
             if !entry.finished.contains(occurrenceKey) { entry.finished = Array((entry.finished + [occurrenceKey]).suffix(16)) }
             map[planId] = entry
         }
-        try? manager.cancel(id: id)
+        backend.cancel(id: id)
     }
 
     func installedPlanIds() -> [String] { Array(armedMap().keys) }
-
-    private func schedule(_ a: ScheduledAlarm, routine: InstalledRoutine, label: String) async throws {
-        let metadata = WakeAlarmMetadata(planId: a.planId, occurrenceKey: a.occurrenceKey, role: a.role.rawValue, challengeRevisionId: routine.challengeRevisionId)
-        let title: LocalizedStringResource = a.role == .main ? "\(label.isEmpty ? "Wake up" : label)" : "Follow-up: \(label.isEmpty ? "wake up" : label)"
-        let hasChallenge = routine.challengeRevisionId != nil
-        let alert = Self.alert(
-            title: title,
-            secondary: hasChallenge ? AlarmButton(text: "Start challenge", textColor: WMColor.textOnAccent, systemImageName: "puzzlepiece.extension") : nil
-        )
-        let attributes = AlarmAttributes<WakeAlarmMetadata>(presentation: AlarmPresentation(alert: alert), metadata: metadata, tintColor: WMColor.accent)
-        let configuration = AlarmManager.AlarmConfiguration<WakeAlarmMetadata>.alarm(
-            schedule: .fixed(a.fireAt),
-            attributes: attributes,
-            stopIntent: WakeAlarmStoppedIntent(planId: a.planId, occurrenceKey: a.occurrenceKey, version: a.version),
-            secondaryIntent: hasChallenge ? OpenWakeChallengeIntent(planId: a.planId, occurrenceKey: a.occurrenceKey) : nil,
-            sound: Self.sound(for: routine.soundId)
-        )
-        _ = try await manager.schedule(id: a.alarmUUID, configuration: configuration)
-    }
 
     private func isArmed(planId: String, id: UUID) -> Bool {
         armedMap()[planId]?.alarms.contains { $0.id == id } ?? false
@@ -287,61 +231,31 @@ final class WakeAlarms: @unchecked Sendable {
         defer { lock.unlock() }
         var map = load()
         change(&map)
-        UserDefaults.standard.set(try? JSONEncoder().encode(map), forKey: armedKey)
+        defaults.set(try? JSONEncoder().encode(map), forKey: armedKey)
+        changed(upcoming(map))
     }
 
     private func load() -> [String: ArmedRoutine] {
-        UserDefaults.standard.data(forKey: armedKey).flatMap { try? JSONDecoder().decode([String: ArmedRoutine].self, from: $0) } ?? [:]
+        defaults.data(forKey: armedKey).flatMap { try? JSONDecoder().decode([String: ArmedRoutine].self, from: $0) } ?? [:]
     }
 
     /// A one-off alarm about a minute from now with a bundled sound, for "Make this phone ready".
     func scheduleTestAlarm(in seconds: TimeInterval = 60) async -> InstallResult {
         guard authorization == .authorized else { return .notAuthorized }
         let fireAt = Date().addingTimeInterval(seconds)
-        let alert = Self.alert(title: "Wake Me test alarm", secondary: nil)
-        let attributes = AlarmAttributes<WakeAlarmMetadata>(presentation: AlarmPresentation(alert: alert), metadata: WakeAlarmMetadata(planId: "test", occurrenceKey: "test", role: "MAIN"), tintColor: WMColor.accent)
         do {
-            _ = try await manager.schedule(id: stableUUID("test-alarm"), configuration: .alarm(schedule: .fixed(fireAt), attributes: attributes, sound: Self.sound(for: "bundled:rise.gentle")))
+            try await backend.scheduleTest(id: stableUUID("test-alarm"), at: fireAt)
             return .scheduled([fireAt])
         } catch {
             return .failed("alarmkit_schedule_failed")
         }
     }
 
-    /// A friend's wake request that passed local re-validation: one AlarmKit alarm a few seconds
-    /// from now with the approved sound. The system Stop control ends it as any alarm; there is
-    /// no follow-up. Returns whether AlarmKit accepted it (reported as "installed" or refused).
+    /// A friend's wake request that passed local re-validation: one alarm a few seconds from now
+    /// with the approved sound. Stop ends it as any alarm; there is no follow-up. Returns whether
+    /// the system accepted it (reported as "installed" or refused).
     func scheduleImmediate(commandId: String, soundId: String, friendName: String, in seconds: TimeInterval = 3) async -> Bool {
         guard authorization == .authorized else { return false }
-        let alert = Self.alert(title: "\(friendName.isEmpty ? "A friend" : friendName) is waking you up", secondary: nil)
-        let attributes = AlarmAttributes<WakeAlarmMetadata>(presentation: AlarmPresentation(alert: alert), metadata: WakeAlarmMetadata(planId: "command", occurrenceKey: commandId, role: "MAIN"), tintColor: WMColor.accent)
-        do {
-            _ = try await manager.schedule(id: stableUUID("command:\(commandId)"), configuration: .alarm(schedule: .fixed(Date().addingTimeInterval(seconds)), attributes: attributes, sound: Self.sound(for: soundId)))
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    /// iOS 26.1+ supplies the system Stop control itself (doc 06: use the current initializer);
-    /// iOS 26.0 needs an explicit stop button, labelled plainly.
-    static func alert(title: LocalizedStringResource, secondary: AlarmButton?) -> AlarmPresentation.Alert {
-        if #available(iOS 26.1, *) {
-            return AlarmPresentation.Alert(title: title, secondaryButton: secondary, secondaryButtonBehavior: secondary == nil ? nil : .custom)
-        }
-        return AlarmPresentation.Alert(
-            title: title,
-            stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle"),
-            secondaryButton: secondary,
-            secondaryButtonBehavior: secondary == nil ? nil : .custom
-        )
-    }
-
-    /// Bundled sounds ship in the app; approved custom sounds fall back to a bundled one when not cached.
-    static func sound(for soundId: String) -> AlertConfiguration.AlertSound {
-        // "bundled:frog.ribbit" ships as frog_ribbit.wav (packages/sounds); anything not in the app falls back.
-        let file = soundId.replacingOccurrences(of: "bundled:", with: "").replacingOccurrences(of: ".", with: "_")
-        let shipped = soundId.hasPrefix("bundled:") && Bundle.main.url(forResource: file, withExtension: "wav") != nil
-        return .named("\(shipped ? file : "rise_gentle").wav")
+        return (try? await backend.scheduleWakeRequest(id: stableUUID("command:\(commandId)"), commandId: commandId, soundId: soundId, friendName: friendName, at: Date().addingTimeInterval(seconds))) != nil
     }
 }

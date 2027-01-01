@@ -1,3 +1,55 @@
+## iPhone and Mac release readiness (2026-12-31, Claude)
+
+Branch `feat/mac-and-iphone-production`, from `main` at c376052. Nothing released. How to run, test and release: [apps/ios/README.md](apps/ios/README.md).
+
+**Implemented**
+
+- **Mac app** (macOS 26, Intel and Apple silicon, [ADR 0023](docs/adr/0023-mac-companion.md)): the shared screens, its own alarm clock, a ringing window, a menu bar item, open at login, readiness checks, and Focus as a timer. A Mac never becomes the primary device.
+- **Backend for Macs**: migration 0004, APNs for `macos`, and a rule that a signed-out device can't return with its old session.
+- **iPhone**: app icons, a next-wake-up widget, invite links (universal links plus a page for browsers), privacy manifests for the extensions, and alarms that follow the phone to a new time zone.
+- **Both Apple apps**: voice sounds (record, upload, check, offer, approve, play in alarms), private thanks after a friend's wake-up, routine presets, "Use this routine again", circle quizzes, and device list with sign-out.
+- **Notification words**: the server sends keys such as `push.nudge.title`, and the Apple apps had no strings for them. They do now, and `push-copy.test.ts` compares every one with the server.
+- **Release tooling**: `release.sh`, a Release guard that refuses missing, plain-HTTP or secret-key settings, and a `mac` CI job. The iOS workflow listened to a merged branch, so it never ran for pull requests to `main`; it does now.
+
+**Verified** (Intel Mac, macOS 26.6.1, Xcode 26.5, local dev backend)
+
+| Check | Result |
+|---|---|
+| Backend: 17 API suites, policy (119), challenges (206), type check, generated files, secret scan | pass; 1 sync test skipped (needs a real PostgreSQL) |
+| `WakeMeCore` and `WakeMeAPI`, with contract tests against the dev backend | 78 pass |
+| Mac app tests: real timer, sound player, windows and dev backend | 36 pass; 32 of them ran three more times without a failure |
+| Mac Release, unsigned, Intel and Apple silicon | builds |
+| iPhone app, widget, Focus extensions and UI-test bundle: Debug and Release, unsigned, without asset catalogs | build |
+| Build number reaches the Mac app, the iPhone app and its four extensions | yes (built with 777) |
+| Release guard and `release.sh` with missing, wrong or secret settings | refuse, with a reason |
+
+An independent review of the alarm and sign-out code found 14 problems. The ones that could have stopped an alarm:
+
+- Signing out the phone that rings could leave no device ringing.
+- "Keep this Mac awake" often never started.
+- A device signed out from elsewhere kept ringing until it was opened again.
+- Turning ringing off on a Mac did nothing while offline.
+- An open "Quit Wake Me?" question blocked Stop.
+
+What became of the 14:
+
+- **12 were real and are fixed.** Nine have a test that fails when the defect is put back. The iPhone build number, which was always 1, has the build check above. Two have no automated test: asking for notification permission with the first wake-up, and deciding a friend's request only once on a Mac.
+- **One did not show up in testing**: a new time zone was already noticed with the Mac window closed. The clock now handles it itself, so it no longer depends on a window.
+- **One is only described**: Stop on a locked Mac, below.
+
+Fixes in shared code have run on a Mac, not on an iPhone. Also fixed on the way: signing out stops a running location share (no automated test), and guests on an iPhone get the coming days set whenever they open the app.
+
+**Not verified**
+
+- **iPhone app at run time.** This Mac has no iOS Simulator runtime, so the UI tests were compiled, not run, and the asset catalogs (icon included) were not compiled. CI does both; it has not run on this branch.
+- **Android**: one line changed in `YouScreen.kt` (names a Mac properly in the device list); not compiled here.
+- **A locked Mac**: the lock screen probably covers Stop until the person unlocks; the ring length (5 minutes at most) is the limit. The readiness screen says so.
+- **On the Mac**: recording through a real microphone, ringing at audible volume, opening at login, a backup notification appearing, and a night asleep with the lid closed. Tests ring at zero volume and use a generated tone.
+- **Anything that needs signing**: staying signed in between launches on the Mac, push from Apple, universal links, Sign in with Apple, purchases, archiving. `release.sh` was tested only for refusing bad input.
+- The new CI jobs: the workflow file parses, but has not run on GitHub.
+
+**Next step**: let CI run the iPhone, Mac and Android checks on the pull request and fix what they find; then the owner gates below, starting with the Apple Developer team and the Family Controls request, which can take longest.
+
 ## Daylight native verification follow-up (2026-10-31, Codex)
 
 - Head 26ba0b7 passed general CI, the iOS simulator journey and all 49 Compose preview renders. All three Android emulator jobs passed their widget and real Focus shield/escape journeys, then failed the broader account/routine journey.
@@ -8,7 +60,7 @@
 - The routine list now applies and consumes its remaining safe-drawing insets, including the bottom inset on rail/wide windows. Root top/horizontal consumption is retained. Local build/lint/renders and journey-source compilation passed; fresh source-matched native CI remains required before merge.
 # Wake Me — progress
 
-Last updated: 2026-10-30. Status words: **specified**, **implemented**, **verified (named conditions)**, **released**. No production release. The owner has installed the staging build on Android 13; full physical-device verification is still open.
+Last updated: 2026-12-31. Status words: **specified**, **implemented**, **verified (named conditions)**, **released**. No production release. The owner has installed the staging build on Android 13; full physical-device verification is still open.
 
 ## Full native Daylight redesign (2026-10-31, Codex)
 
@@ -238,16 +290,16 @@ Checked by reading each doc and searching the code. Items are removed from this 
 | Sign in with Apple (iOS) / Google (Android) | 02 §9 | Google on Android; Sign in with Apple on iOS implemented 2026-10-20 (Supabase id_token grant with hashed nonce); both need the owner's Supabase providers and Apple entitlement to run |
 | Home shows the next alarm and one readiness issue | 03 §3 | implemented 2026-10-20, both apps; not yet seen in screenshots |
 | Signature quack animation with a Reduced Motion alternative; send/warning haptics | 03 §2 | implemented 2026-10-20, both apps; replaced 2026-10-21 by the original duck (`DuckMark`/`QuackBurst`) and a token haptic vocabulary; not yet rendered; haptics not observable in CI |
-| User-recorded voice sounds (rights attestation, upload, scan, recipient approval) | 01 §6, 02 §5 `media_assets` | Android implemented; storage integrity unit tests and native recording/rights/background lifecycle passed in run 45 on 16/17. Real storage/scanner and recipient upload round trip need owner configuration; iOS recording remains open |
-| Private circles (create, members, circle chat, shared challenges) in the apps | 04 §6, 02 §5 | Android circle quizzes and membership access checks passed on 16/17 (run 33); create/members/invite/chat/rename/remove/leave implemented both apps; iOS circle authoring remains open |
-| iOS invite links (universal links) and an inviter preview before accepting | 03 §5 step 4 | code preview implemented 2026-10-20 (who invited you and what accepting means, then Accept); universal links need the owner's associated-domains entitlement and a hosted apple-app-site-association file |
+| User-recorded voice sounds (rights attestation, upload, scan, recipient approval) | 01 §6, 02 §5 `media_assets` | Android implemented; storage integrity unit tests and native recording/rights/background lifecycle passed in run 45 on 16/17. Real storage/scanner and recipient upload round trip need owner configuration; iOS and Mac implemented 2026-12-31: upload, check, offer, approve, alarm and delete pass on a Mac against the dev backend with a generated tone; a real microphone and iPhone remain open |
+| Private circles (create, members, circle chat, shared challenges) in the apps | 04 §6, 02 §5 | Android circle quizzes and membership access checks passed on 16/17 (run 33); create/members/invite/chat/rename/remove/leave implemented both apps; iOS and Mac circle quizzes implemented 2026-12-31 (contract test against the dev backend) |
+| iOS invite links (universal links) and an inviter preview before accepting | 03 §5 step 4 | code preview implemented 2026-10-20 (who invited you and what accepting means, then Accept); universal links implemented 2026-12-31 (entitlement, association file and invite page served by the API); they need the Apple team and `wakeme.app` routed to the API |
 | App-switcher masking (iOS) / `FLAG_SECURE` (Android) on sensitive screens | 02 §10 | implemented 2026-10-20 as recents/app-switcher masking, no FLAG_SECURE (ADR 0012); not observed |
-| App Intents/widgets for senders | 06 (platform opportunities) | iOS App Intent/App Shortcut and Android launcher shortcuts implemented; Android Glance widget and real host/tap/routing test passed on 16/17 in run 45; iOS home-screen widget remains open |
+| App Intents/widgets for senders | 06 (platform opportunities) | iOS App Intent/App Shortcut and Android launcher shortcuts implemented; Android Glance widget and real host/tap/routing test passed on 16/17 in run 45; iOS widget for the next wake-up implemented 2026-12-31, compiled only |
 | Android 17 session location button for SOS | 06, 04 §9 | One-position SOS implemented (ADR 0018); snapshot unit tests and real native system button tap/permission callback passed on Android 16 and 17 in run 49. No fake permission grant or SOS/sample sent by that component test; physical-device evidence remains open |
 | Large-screen/split-screen check of quiz keyboard, chess board, grant editor, alarm screen | 06 (Android 17) | Adaptive Navigation 3 list/detail, rail, grids and 640 dp forms verified in Android runs 30/31. Continuation adds alarm large-text/landscape, quiz landscape and chess tablet previews: 34 renders total, with alarm/quiz/chess samples reviewed. Native challenge test exercises a 340×420 dp window at large text. Physical foldable postures, full keyboard/device matrix and split-screen soak remain open. Experimental Compose Grid was not adopted; stable lazy grids provide the current layout. No new preview baselines approved |
-| "Thanks, Maya" light reaction after a completed wake | 03 §4B | Android explicit private message, no auto-post, saved retry ID and recreation/idempotency journey passed on 16/17 in runs 53 and 67; iOS remains open |
+| "Thanks, Maya" light reaction after a completed wake | 03 §4B | Android explicit private message, no auto-post, saved retry ID and recreation/idempotency journey passed on 16/17 in runs 53 and 67; iOS and Mac implemented 2026-12-31 (offer seen on the Mac; sending not covered by a UI test) |
 | Focus supervision: iOS FamilyControls/ManagedSettings/DeviceActivity extensions with shield → app; Android focus with deterministic, user-approved rules | 01 §6, 03 §4E, 04 §8, 06 | ADR 0014; shared session rules (both platforms, tested); Android implemented 2026-10-20 (scoped accessibility service, shield, breaks, End focus, friend requests behind the server flag; emulator test added) — the emulator test failed in run 29 on both versions because the test harness switched the service off (UiAutomation with default flags unbinds accessibility services); fixed in the harness, run 30 then failed at "the system binds the focus service": `am instrument` force-stops the app and the service stays unbound although the setting lists it; the test now rewrites the setting to make the system bind it; **run 31: `FocusShieldTest` passes on the Android 16 and 17 emulators** (the shield covers the chosen app during focus and not after End focus; emulator, not device evidence); iOS implemented 2026-10-20 (Family Controls individual authorization, picker, Managed Settings shield, DeviceActivity monitor + shield configuration + shield action extensions; needs the owner's Family Controls entitlement to run, simulator shows only the permission step); release builds keep the Android service off until Play approval |
-| Reusable shared routines beyond waking (study, gym, practice) | 04 §9 | Android presets/reuse and explicit End-to-backend journey passed on 16/17 in runs 53 and 67. No attendance tracking or penalties. iOS reuse UI remains open |
+| Reusable shared routines beyond waking (study, gym, practice) | 04 §9 | Android presets/reuse and explicit End-to-backend journey passed on 16/17 in runs 53 and 67. No attendance tracking or penalties. iOS and Mac presets and reuse implemented 2026-12-31, not covered by a UI test |
 | App Attest / Play Integrity evaluation | 02 §10 | evaluated in ADR 0017; owner-configured test track/device measurements required before optional online enforcement |
 | Error reporting / OpenTelemetry vendor | 02 §2 | owner decision (vendor choice); structured logs only |
 | Design process: references, three directions, screenshots on small/large devices, dark, large text, denied permissions | 03 §9 | design contract and screenshot review log in `docs/design` (2026-10-20); three directions produced and Daybreak chosen (2026-10-21, `docs/design/directions.html`); references, screenshots of the new system and usability rounds still to do (owner/people) |
@@ -260,7 +312,7 @@ Checked by reading each doc and searching the code. Items are removed from this 
 
 ## Decisions
 
-Recorded in `docs/adr` (0001–0020); threat model with control-to-test mapping in `docs/threat-model.md`.
+Recorded in `docs/adr` (0001–0023); threat model with control-to-test mapping in `docs/threat-model.md`.
 
 ## Open decisions and deviations
 

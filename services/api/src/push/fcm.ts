@@ -1,6 +1,6 @@
 import { importPKCS8, SignJWT } from 'jose';
 import type { FcmConfig } from '../config.ts';
-import type { ProviderClient, PushMessage, PushResult, PushTarget } from './gateway.ts';
+import { pushSoundFor, type ProviderClient, type PushMessage, type PushResult, type PushTarget } from './gateway.ts';
 
 const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 
@@ -55,7 +55,7 @@ export class FcmClient implements ProviderClient {
       data['title'] = message.alert.title;
       data['body'] = message.alert.body;
       data['interruption'] = message.alert.interruption;
-      if (message.alert.sound) data['sound'] = message.alert.sound;
+      if (message.alert.sound) data['sound'] = pushSoundFor(target.platform, message.alert.sound);
       if (message.alert.locKey) data['locKey'] = message.alert.locKey;
       if (message.alert.titleLocKey) data['titleLocKey'] = message.alert.titleLocKey;
       if (message.alert.locArgs) data['locArgs'] = JSON.stringify(message.alert.locArgs);

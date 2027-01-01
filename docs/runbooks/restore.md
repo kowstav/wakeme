@@ -65,7 +65,10 @@ the app falls back to a built-in sound; no alarm goes silent because a file is m
   work with the previous release's code (expand, then contract in a later release): add
   nullable columns or new objects; drop or rename only after no running version uses them.
   Migrations 0002 and 0003 replace a function and add a trigger, both compatible with the
-  previous release.
+  previous release. Migration 0004 lets Macs register and keeps them from becoming the primary
+  device. It is compatible until the first Mac registers. After that, the previous release could
+  try to promote a Mac when someone signs out their only phone; the trigger refuses, and that
+  sign-out fails. Prefer rolling forward.
 - To undo a migration, write a new one. Each migration runs in its own transaction, so a
   failure leaves the schema unchanged.
 - Mobile apps cannot be rolled back on people's phones. Keep the API backward compatible with

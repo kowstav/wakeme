@@ -4,7 +4,7 @@ import Observation
 import WakeMeAPI
 import WakeMeCore
 
-/// Sends this phone's position for one safety session the person started (never stealth):
+/// Sends this device's position for one safety session the person started (never stealth):
 /// iOS shows its location indicator while it runs, Safety shows who sees it and until when, and
 /// Stop ends it at once. It also ends by itself when the session does. Same role as Android's
 /// LocationShareService. If iOS ends the app, sending stops; Safety then offers to resume.
@@ -23,7 +23,9 @@ final class LocationSharer {
     private(set) var active: Active?
     @ObservationIgnored private var updates: Task<Void, Never>?
     @ObservationIgnored private var expiry: Task<Void, Never>?
+    #if os(iOS)
     @ObservationIgnored private var background: CLBackgroundActivitySession?
+    #endif
     /// The server keeps only the latest sample and allows 120 an hour (Android: 45 s gap, 60 s updates).
     private static let minimumInterval: TimeInterval = 45
     /// Same as Android; the server refuses samples older than 15 minutes.
@@ -34,7 +36,9 @@ final class LocationSharer {
         guard session.shareLocation, let endsAt = try? Instant.parse(session.endsAt), endsAt > Date() else { return }
         let id = session.id
         active = Active(sessionId: id, endsAt: endsAt, viewerNames: viewerNames)
+        #if os(iOS)
         background = CLBackgroundActivitySession() // keeps updates coming while the app is in the background
+        #endif
         expiry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(0, endsAt.timeIntervalSinceNow)))
             if !Task.isCancelled { self?.finished(id) }
@@ -69,10 +73,12 @@ final class LocationSharer {
     func stop() {
         updates?.cancel()
         expiry?.cancel()
+        #if os(iOS)
         background?.invalidate()
+        background = nil
+        #endif
         updates = nil
         expiry = nil
-        background = nil
         active = nil
     }
 
@@ -94,14 +100,22 @@ final class LocationPermission: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var waiting: CheckedContinuation<Bool, Never>?
 
-    var allowed: Bool { [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus) }
+    var allowed: Bool { Self.allows(manager.authorizationStatus) }
+
+    /// macOS has one level, reported as "always"; the app still reads location only while sharing.
+    nonisolated private static func allows(_ status: CLAuthorizationStatus) -> Bool {
+        #if os(iOS)
+        status == .authorizedWhenInUse || status == .authorizedAlways
+        #else
+        status == .authorizedAlways
+        #endif
+    }
 
     /// True when sharing can go ahead; false if the person declined (now or earlier).
     func request() async -> Bool {
         switch manager.authorizationStatus {
-        case .authorizedWhenInUse, .authorizedAlways: return true
         case .notDetermined: break
-        default: return false
+        case let status: return Self.allows(status)
         }
         waiting?.resume(returning: false)
         return await withCheckedContinuation { continuation in
@@ -115,7 +129,7 @@ final class LocationPermission: NSObject, CLLocationManagerDelegate {
         let status = manager.authorizationStatus
         guard status != .notDetermined else { return }
         Task { @MainActor in
-            self.waiting?.resume(returning: status == .authorizedWhenInUse || status == .authorizedAlways)
+            self.waiting?.resume(returning: Self.allows(status))
             self.waiting = nil
         }
     }
